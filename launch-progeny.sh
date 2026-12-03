@@ -11,6 +11,10 @@
 #            the dedicated Qdrant 1.20.1, API key required)
 #   LLM:     Mistral Nemo 12B Q8 on llama-server :8080
 #   Progeny: FastAPI on :8001
+#   Python:  ~/mmk-venv (this checkout, installed editable)
+#
+# Paths default to the Progeny box layout and can be overridden in .env:
+#   MMK_PYTHON, MMK_LLM_MODEL, MMK_LLAMA_SERVER, MMK_LOG_DIR
 
 set -euo pipefail
 
@@ -30,11 +34,16 @@ else
     echo "WARNING: no Qdrant API key file at $QDRANT_KEY_FILE - connecting without auth"
     QDRANT_API_KEY=""
 fi
-LLAMA_SERVER="$HOME/llama.cpp/build/bin/llama-server"
-MODEL="$HOME/models/gguf/mistral-nemo-12b-instruct-q8.gguf"
-VENV="$HOME/Neo/.venv/bin/python"
-PROJECT="$HOME/Neo"
-LOG_DIR="$HOME/logs"
+LLAMA_SERVER="${MMK_LLAMA_SERVER:-$HOME/llama.cpp/build/bin/llama-server}"
+MODEL="${MMK_LLM_MODEL:-$HOME/models/gguf/mistral-nemo-12b-instruct-q8.gguf}"
+VENV="${MMK_PYTHON:-$HOME/mmk-venv/bin/python}"
+PROJECT="$SCRIPT_DIR"   # the checkout this script lives in
+LOG_DIR="${MMK_LOG_DIR:-$HOME/logs}"
+
+# Fail fast, before anything is killed or started, if a path is wrong.
+for f in "$LLAMA_SERVER" "$MODEL" "$VENV"; do
+    [ -e "$f" ] || { echo "Missing: $f (override in .env: MMK_LLAMA_SERVER / MMK_LLM_MODEL / MMK_PYTHON)" >&2; exit 1; }
+done
 
 # Ensure log directory exists
 mkdir -p "$LOG_DIR"
