@@ -133,6 +133,17 @@ COLLECTION_LORE: str = "skyrim_lore"
 COLLECTION_NPC_PROFILES: str = "skyrim_npc_profiles"
 COLLECTION_GOALS: str = "skyrim_goals"
 
+# ---------------------------------------------------------------------------
+# Lineage payload fields — which playthrough / save-tree chunk a memory belongs to
+# (see progeny/src/lineage.py). Indexed on the memory collections.
+# ---------------------------------------------------------------------------
+PAYLOAD_PLAYTHROUGH_ID: str = "playthrough_id"
+PAYLOAD_CHUNK_ID: str = "chunk_id"
+# Stamped when no playthrough identity is known (pre-lineage data, or the game
+# side is not reporting one yet).
+LEGACY_PLAYTHROUGH_ID: str = "legacy"
+DEFAULT_CHUNK_ID: str = "c0"
+
 
 # ---------------------------------------------------------------------------
 # CHIM Wire Protocol Constants

@@ -59,6 +59,8 @@ from shared.constants import (
     COLLECTION_SESSION_CONTEXT,
     COLLECTION_WORLD_EVENTS,
     EMOTIONAL_DIM,
+    PAYLOAD_CHUNK_ID,
+    PAYLOAD_PLAYTHROUGH_ID,
     SEMANTIC_DIM,
 )
 
@@ -125,6 +127,8 @@ async def health_check() -> bool:
 # Payload indexes created together with a NEW collection (never added to an existing one).
 # These are the fields the code filters on or sorts by. Plain indexes only: tenant-style HNSW
 # (m=0, payload_m) is deferred until the save_id / playthrough partitioning is designed.
+# playthrough_id / chunk_id are the lineage fields stamped on every memory point
+# (progeny/src/lineage.py); a leaf's visible memory is one MatchAny over its chunk ids.
 _PAYLOAD_INDEXES: dict[str, tuple[tuple[str, PayloadSchemaType], ...]] = {
     COLLECTION_NPC_MEMORIES: (
         ("agent_id", PayloadSchemaType.KEYWORD),
@@ -134,12 +138,16 @@ _PAYLOAD_INDEXES: dict[str, tuple[tuple[str, PayloadSchemaType], ...]] = {
         ("event_type", PayloadSchemaType.KEYWORD),
         ("referents", PayloadSchemaType.KEYWORD),
         ("location", PayloadSchemaType.KEYWORD),
+        (PAYLOAD_PLAYTHROUGH_ID, PayloadSchemaType.KEYWORD),
+        (PAYLOAD_CHUNK_ID, PayloadSchemaType.KEYWORD),
     ),
     COLLECTION_AGENT_STATE: (("agent_id", PayloadSchemaType.KEYWORD),),
     COLLECTION_WORLD_EVENTS: (
         ("game_ts", PayloadSchemaType.FLOAT),
         ("location", PayloadSchemaType.KEYWORD),
         ("event_type", PayloadSchemaType.KEYWORD),
+        (PAYLOAD_PLAYTHROUGH_ID, PayloadSchemaType.KEYWORD),
+        (PAYLOAD_CHUNK_ID, PayloadSchemaType.KEYWORD),
     ),
     COLLECTION_SESSION_CONTEXT: (
         ("agent_id", PayloadSchemaType.KEYWORD),
@@ -152,6 +160,10 @@ _PAYLOAD_INDEXES: dict[str, tuple[tuple[str, PayloadSchemaType], ...]] = {
     ),
     COLLECTION_GOALS: (("owner", PayloadSchemaType.KEYWORD),),
 }
+
+
+# Public handle on the same table (scripts/ensure_lineage_indexes.py, tests).
+PAYLOAD_INDEXES = _PAYLOAD_INDEXES
 
 
 async def _create_payload_indexes(client: AsyncQdrantClient, collection: str) -> None:
@@ -169,13 +181,59 @@ async def _create_payload_indexes(client: AsyncQdrantClient, collection: str) ->
             logger.warning("Payload index %s.%s not created: %s", collection, field_name, exc)
 
 
+async def missing_payload_indexes(collection: str, client: Any = None) -> list[str]:
+    """Read-only: fields in PAYLOAD_INDEXES[collection] that are not indexed yet.
+
+    Returns [] for a collection with no index spec. Raises if the collection or
+    the server cannot be reached (callers decide how to handle that).
+    """
+    wanted = PAYLOAD_INDEXES.get(collection, [])
+    if not wanted:
+        return []
+    info = await (client or get_client()).get_collection(collection)
+    have = set((info.payload_schema or {}).keys())
+    return [field for field, _ in wanted if field not in have]
+
+
+async def ensure_payload_indexes(collection: str, client: Any = None) -> list[str]:
+    """Create any missing payload indexes on `collection`; return the fields created.
+
+    Only ever ADDS indexes: existing ones are left untouched, and no data or
+    vectors change. Per-index failures are logged and skipped (the client's
+    error policy: never crash the caller).
+    """
+    qdrant = client or get_client()
+    try:
+        missing = set(await missing_payload_indexes(collection, qdrant))
+    except Exception as exc:  # noqa: BLE001 - client policy: log, degrade, never crash
+        logger.error("Cannot read payload indexes of %s: %s", collection, exc)
+        return []
+
+    created: list[str] = []
+    for field, schema in PAYLOAD_INDEXES.get(collection, []):
+        if field not in missing:
+            continue
+        try:
+            await qdrant.create_payload_index(
+                collection_name=collection, field_name=field,
+                field_schema=schema, wait=True,
+            )
+            created.append(field)
+        except Exception as exc:  # noqa: BLE001 - client policy: log, degrade, never crash
+            logger.error("Failed to index %s.%s: %s", collection, field, exc)
+    if created:
+        logger.info("Created payload indexes on %s: %s", collection, ", ".join(created))
+    return created
+
+
 async def ensure_collections() -> None:
     """Create required MMK collections (and their payload indexes) if missing.
 
     Safe to call on startup even when the Qdrant instance already holds
     data from prior runs. This function NEVER modifies or migrates
     existing collections — indexes are only created for collections it creates
-    in the same call.
+    in the same call. To index an existing collection, run
+    scripts/ensure_lineage_indexes.py (dry-run by default).
 
     Collections created (see _PAYLOAD_INDEXES for their indexes):
       skyrim_npc_memories  — dual-vector (semantic 384d + emotional 15d)

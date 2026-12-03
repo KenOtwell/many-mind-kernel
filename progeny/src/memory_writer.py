@@ -34,6 +34,7 @@ from shared.constants import (
 )
 from shared.schemas import CompressionTier, PrivacyLevel
 
+from .lineage import Lineage
 from .qdrant_client import get_client
 
 logger = logging.getLogger(__name__)
@@ -57,10 +58,20 @@ class MemoryWriter:
     module-level Progeny singleton (get_client()). Pass an explicit client
     to use MemoryWriter with any collection/database (e.g. Quantum's own
     AsyncQdrantClient), enabling the portable reconsolidation engine.
+
+    lineage: Optional Lineage. When given, every memory-bearing point (RAW, MOD,
+    MAX, RECON and world events) is stamped with its playthrough_id and chunk_id.
+    Opt-in, so a writer used outside Skyrim (e.g. Quantum) adds no such fields.
+    A caller's explicit extra_payload wins over the lineage stamp.
     """
 
-    def __init__(self, client=None) -> None:
+    def __init__(self, client=None, lineage: Lineage | None = None) -> None:
         self._injected_client = client
+        self._lineage = lineage
+
+    def _lineage_fields(self) -> dict[str, str]:
+        """Lineage payload fields to stamp, or {} when no lineage is attached."""
+        return self._lineage.payload() if self._lineage is not None else {}
 
     def _get_client(self):
         """Return injected client or fall back to Progeny singleton."""
@@ -107,6 +118,7 @@ class MemoryWriter:
             "location": location or "",
             "privacy_level": privacy_level,
         }
+        payload.update(self._lineage_fields())
         if extra_payload:
             payload.update(extra_payload)
 
@@ -159,6 +171,7 @@ class MemoryWriter:
                     "privacy_level", PrivacyLevel.COLLECTIVE.value
                 ),
             }
+            payload.update(self._lineage_fields())
             extra = evt.get("extra_payload")
             if extra:
                 payload.update(extra)
@@ -223,6 +236,7 @@ class MemoryWriter:
             "referents": [],
             "privacy_level": PrivacyLevel.COLLECTIVE.value,
         }
+        payload.update(self._lineage_fields())
         try:
             await get_client().upsert(
                 collection_name=COLLECTION_NPC_MEMORIES,
@@ -275,6 +289,7 @@ class MemoryWriter:
             "source_arc_ids": source_arc_ids,
             "privacy_level": PrivacyLevel.COLLECTIVE.value,
         }
+        payload.update(self._lineage_fields())
         try:
             await get_client().upsert(
                 collection_name=COLLECTION_NPC_MEMORIES,
@@ -381,6 +396,7 @@ class MemoryWriter:
             "recon_attempts": recon_attempts,
             "recon_stalled": recon_stalled,
         }
+        payload.update(self._lineage_fields())
         try:
             await self._get_client().upsert(
                 collection_name=collection,
@@ -428,6 +444,7 @@ class MemoryWriter:
             "location": location or "",
             "involved_npcs": involved_npcs or [],
         }
+        payload.update(self._lineage_fields())
         try:
             await get_client().upsert(
                 collection_name=COLLECTION_WORLD_EVENTS,
