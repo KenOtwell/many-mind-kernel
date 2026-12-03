@@ -31,6 +31,8 @@ from shared.schemas import (
 from shared.constants import COLLECTION_NPC_MEMORIES, EMOTIONAL_DIM
 from mindcore import qdrant_wrapper
 from progeny.src.event_accumulator import EventAccumulator, TurnContext
+from progeny.src.game_clock import GameClock
+from progeny.src.lineage import Lineage
 from progeny.src.agent_scheduler import AgentScheduler, DispatchGroup, NpcScheduleInfo
 from progeny.src.fact_pool import FactPool
 from progeny.src import prompt_formatter
@@ -74,10 +76,18 @@ _fact_pool = FactPool()
 _accumulator = EventAccumulator(fact_pool=_fact_pool)
 _scheduler = AgentScheduler()
 _harmonic_state = HarmonicState()
-_memory_writer = MemoryWriter()
+# Active (playthrough, chunk) identity that memory writes are stamped with. Stays
+# at the "legacy" default until the game side reports a playthrough.
+_lineage = Lineage()
+_memory_writer = MemoryWriter(lineage=_lineage)
 _memory_retriever = MemoryRetriever()
 _arc_compressor = ArcCompressor(writer=_memory_writer)
 _scene_compressor = SceneCompressor()
+
+# Game clock (CHIM gamets) of the most recent timed event on the wire. Every
+# memory write is stamped from it and every retrieval measures age against it;
+# wall time is never mixed in (wall_ts is recorded separately by the wrapper).
+_game_clock = GameClock()
 
 # Append-only event log (photographic memory). Session opened in the server
 # lifespan; records are written off the hot path.
@@ -436,7 +446,7 @@ async def _fire_recognition_retrieval(
                     semantic_query=semantic_query,
                     emotional_query=emo_query,
                     lambda_t=0.8,  # Emotion-first — "this feels like that time..."
-                    current_game_ts=time.time(),
+                    current_game_ts=_game_clock.now(),
                     referents=[newcomer_id],
                     broad_limit=10,
                     final_limit=3,  # Lightweight — just top recognition hits
@@ -681,7 +691,7 @@ async def _propagate_disclosures(
                     identity_semantic_vec=id_vec,
                     listener_reaction=_harmonic_state.get_deviation(listener),
                     speaker_reaction=speaker_reaction,
-                    game_ts=time.time(),
+                    game_ts=_game_clock.now(),
                 ):
                     count += 1
             except Exception as exc:
@@ -957,6 +967,10 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # turns) as the first thing we do — the photographic-memory record.
     _event_log.log_tick(package)
 
+    # Advance the game clock from every inbound tick (not just turns), so stamps
+    # and recency reflect the latest game time even across data-only ticks.
+    _game_clock.observe(package.events)
+
     # Step 1: Accumulate events, detect turn boundary
     turn_context = _accumulator.ingest(package)
 
@@ -1065,6 +1079,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                         game_ts=event.game_ts,
                         event_type=event.event_type,
                         emotional_override=reaction_vec,
+                        extra_payload=_lineage.memory_stamp(event.game_ts),
                     )
     except Exception as exc:
         logger.warning("RAW write pass failed (non-fatal): %s", exc)
@@ -1129,7 +1144,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                     semantic_query=semantic_query,
                     emotional_query=emo_query,
                     lambda_t=lambda_t,
-                    current_game_ts=time.time(),
+                    current_game_ts=_game_clock.now(),
                     referents=turn_context.active_npc_ids,
                 )
                 # Store in reminding queue for NEXT tick (not this prompt)
@@ -1226,6 +1241,8 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     except RuntimeError:
         qdrant_cli = None
 
+    # One game-clock reading stamps every response written this turn.
+    response_ts = _game_clock.now()
     for resp in all_responses:
         if resp.utterance:
             _accumulator.record_agent_output(
@@ -1238,8 +1255,11 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                         text=resp.utterance,
                         collection=COLLECTION_NPC_MEMORIES,
                         agent_id=resp.agent_id,
-                        game_ts=time.time(),  # wall time — no game_ts for LLM output
+                        # LLM output has no clock of its own: stamp it with the game
+                        # time of the turn that produced it (wall_ts is kept separately).
+                        game_ts=response_ts,
                         event_type="response",
+                        extra_payload=_lineage.memory_stamp(response_ts),
                     )
                     if key:
                         resp.utterance_key = key
@@ -1286,7 +1306,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                     arc_end_ts=delta.semagram[0] if delta.semagram else 0.0,
                     semantic_vector=delta.semagram,  # 15d used as placeholder
                     emotional_vector=delta.semagram,
-                    game_ts=time.time(),
+                    game_ts=_game_clock.now(),
                 )
             except Exception as exc:
                 logger.warning("Arc compression failed for %s (non-fatal): %s", agent_id, exc)

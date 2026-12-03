@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from progeny.api.server import app
 from progeny.api import routes
 from progeny.src.event_accumulator import EventAccumulator
+from progeny.src.game_clock import GameClock
 from progeny.src.agent_scheduler import AgentScheduler
 from progeny.src.llm_client import GenerateResult
 from tests.fixtures.factories import make_turn_package, make_data_package
@@ -26,6 +27,8 @@ def _fresh_state():
     routes._accumulator = EventAccumulator()
     routes._scheduler = AgentScheduler()
     routes._reminding_queue = {}
+    routes._game_clock = GameClock()
+    routes._lineage.reset()  # keep the writer's shared Lineage instance
     yield
 
 
@@ -484,3 +487,85 @@ class TestHealth:
         data = resp.json()
         assert data["status"] == "ok"
         assert "llm_connected" in data
+
+
+async def _post(pkg) -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/ingest",
+            content=pkg.model_dump_json(),
+            headers={"Content-Type": "application/json"},
+        )
+    assert resp.status_code == 200
+
+
+class TestMemoryTimestamps:
+    """Memory points are stamped with the game clock, never wall time.
+
+    Regression: NPC `response` points used time.time(), so they carried ~1.8e9
+    while inbound events carried the game clock (~1e7). Mixed scales gave NPC
+    lines a free recency boost and made fork/rollback cutoffs by game_ts wrong.
+    """
+
+    @pytest.mark.asyncio
+    async def test_response_points_use_the_turn_game_clock(self):
+        pkg = make_turn_package("Hello there", active_npc_ids=["Lydia"], game_ts=54321.0)
+        calls: list[dict] = []
+
+        async def fake_ingest(**kwargs):
+            calls.append(kwargs)
+            return f"key-{len(calls)}"
+
+        with patch("progeny.src.llm_client.generate", new_callable=AsyncMock) as mock_gen, \
+                patch.object(routes.progeny_qdrant, "get_client", return_value=object()), \
+                patch.object(routes.qdrant_wrapper, "ingest", side_effect=fake_ingest):
+            mock_gen.return_value = GenerateResult(content=_mock_llm_response(["Lydia"]))
+            await _post(pkg)
+
+        responses = [c for c in calls if c["event_type"] == "response"]
+        assert responses, "expected the NPC utterance to be written"
+        assert all(c["game_ts"] == 54321.0 for c in responses)
+        # Inbound events written in the same turn share that clock.
+        inbound = [c for c in calls if c["event_type"] != "response"]
+        assert all(c["game_ts"] == 54321.0 for c in inbound)
+        # And nothing in the turn is stamped with wall time.
+        assert all(c["game_ts"] < 1e9 for c in calls)
+        # The clock also rides in extra_payload under the key retrieval reads
+        # (mindcore's IRAD ingest stores it only as session_ts), plus lineage.
+        for c in calls:
+            assert c["extra_payload"]["game_ts"] == c["game_ts"]
+            assert c["extra_payload"]["playthrough_id"] == "legacy"
+            assert c["extra_payload"]["chunk_id"] == "c0"
+
+    @pytest.mark.asyncio
+    async def test_writes_carry_the_active_lineage(self):
+        routes._lineage.activate("pt-7", "c2")
+        pkg = make_turn_package("Hello there", active_npc_ids=["Lydia"], game_ts=54321.0)
+        calls: list[dict] = []
+
+        async def fake_ingest(**kwargs):
+            calls.append(kwargs)
+            return f"key-{len(calls)}"
+
+        with patch("progeny.src.llm_client.generate", new_callable=AsyncMock) as mock_gen, \
+                patch.object(routes.progeny_qdrant, "get_client", return_value=object()), \
+                patch.object(routes.qdrant_wrapper, "ingest", side_effect=fake_ingest):
+            mock_gen.return_value = GenerateResult(content=_mock_llm_response(["Lydia"]))
+            await _post(pkg)
+
+        assert calls
+        for c in calls:
+            assert c["extra_payload"]["playthrough_id"] == "pt-7"
+            assert c["extra_payload"]["chunk_id"] == "c2"
+
+    @pytest.mark.asyncio
+    async def test_clock_advances_on_data_only_ticks(self):
+        await _post(make_data_package(game_ts=777_000.0))
+        assert routes._game_clock.now() == 777_000.0
+
+    @pytest.mark.asyncio
+    async def test_clock_follows_an_older_save_backwards(self):
+        await _post(make_data_package(game_ts=9_000_000.0))
+        await _post(make_data_package(game_ts=1_000_000.0))
+        assert routes._game_clock.now() == 1_000_000.0
