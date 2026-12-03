@@ -35,6 +35,28 @@ def _env_bool(key: str, default: bool) -> bool:
 from mindcore.config import QdrantConfig, EmbeddingConfig, EventLogConfig  # noqa: F401,E402
 
 
+def qdrant_api_key() -> str | None:
+    """Optional Qdrant API key from the QDRANT_API_KEY environment variable.
+
+    Unset or blank means auth is off (None). Kept on the MMK side because
+    mindcore's QdrantConfig has no api_key field and mindcore only receives
+    already-built clients. The value is a secret: never log it.
+    """
+    key = os.environ.get("QDRANT_API_KEY", "").strip()
+    return key or None
+
+
+def qdrant_https() -> bool:
+    """Whether Qdrant clients use TLS (QDRANT_HTTPS=1). Default: plain HTTP.
+
+    qdrant-client silently switches to HTTPS whenever an api_key is supplied, so every
+    client we build must pass https explicitly: the dedicated Qdrant speaks plain HTTP
+    on the trusted LAN. (The key therefore crosses the LAN unencrypted - it keeps
+    casual and accidental access out, it is not strong transport security.)
+    """
+    return os.environ.get("QDRANT_HTTPS", "").strip().lower() in ("1", "true", "yes")
+
+
 @dataclass
 class FalconConfig:
     """Falcon service settings (Gaming PC)."""

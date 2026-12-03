@@ -4,7 +4,7 @@ Test-NetConnection 127.0.0.1 -Port 8008 -InformationLevel Quiet
 # Is the process even running?
 Get-Process server -ErrorAction SilentlyContinue | Select-Object Id, StartTime
 
-# Restart it (CCD1 affinity for 9950X3D):
+# Restart it on CCD1 (logical processors 16-31, mask 0xFFFF0000; CCD0 = V-cache CCD stays free for Skyrim):
 $env:OMP_NUM_THREADS = "8"
 $env:MKL_NUM_THREADS = "8"
 $env:OMP_WAIT_POLICY = "PASSIVE"
@@ -17,5 +17,5 @@ $xva = Start-Process -FilePath $exe `
                      -WorkingDirectory "C:\Users\Ken\Projects\xVASynth v3.0.0\v3.0.0" `
                      -PassThru -ErrorAction Stop
 Start-Sleep -Milliseconds 800
-$xva.ProcessorAffinity = [IntPtr]0xFF00
+$xva.ProcessorAffinity = [IntPtr][int64]0xFFFF0000L
 Write-Host "xVASynth PID:" $xva.Id "Affinity: 0x$('{0:X}' -f $xva.ProcessorAffinity.ToInt64())"

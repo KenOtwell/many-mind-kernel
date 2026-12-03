@@ -21,6 +21,7 @@ from progeny.src.qdrant_client import (
     write_agent_state,
     write_memory,
 )
+from shared.config import qdrant_api_key, qdrant_https
 from shared.constants import (
     COLLECTION_AGENT_STATE,
     COLLECTION_LORE,
@@ -127,6 +128,153 @@ class TestEnsureCollections:
         await ensure_collections()
         names = {c.name for c in (await qdrant.get_collections()).collections}
         assert "preexisting_collection" in names  # still there, unmolested
+
+
+# ---------------------------------------------------------------------------
+# Payload indexes (created only together with a NEW collection)
+# ---------------------------------------------------------------------------
+
+def _fake_client(existing: set[str]):
+    """Mock AsyncQdrantClient recording create_collection / create_payload_index."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    c = MagicMock()
+    c.get_collections = AsyncMock(return_value=SimpleNamespace(
+        collections=[SimpleNamespace(name=n) for n in existing],
+    ))
+    c.create_collection = AsyncMock()
+    c.create_payload_index = AsyncMock()
+    return c
+
+
+class TestPayloadIndexes:
+    async def test_indexes_created_for_every_new_collection(self):
+        fake = _fake_client(set())
+        client_mod.configure(fake)
+        try:
+            await ensure_collections()
+        finally:
+            client_mod.configure(None)
+        created = {
+            (c.kwargs["collection_name"], c.kwargs["field_name"])
+            for c in fake.create_payload_index.call_args_list
+        }
+        assert fake.create_collection.await_count == len(client_mod._PAYLOAD_INDEXES)
+        for coll, fields in client_mod._PAYLOAD_INDEXES.items():
+            for field_name, _schema in fields:
+                assert (coll, field_name) in created
+        # The fields the code actually filters / sorts on:
+        assert (COLLECTION_NPC_MEMORIES, "agent_id") in created
+        assert (COLLECTION_NPC_MEMORIES, "game_ts") in created
+        assert (COLLECTION_NPC_MEMORIES, "tier") in created
+        assert (COLLECTION_SESSION_CONTEXT, "rehydrated") in created
+
+    async def test_game_ts_is_a_float_index(self):
+        from qdrant_client.models import PayloadSchemaType
+        schemas = dict(client_mod._PAYLOAD_INDEXES[COLLECTION_NPC_MEMORIES])
+        assert schemas["game_ts"] == PayloadSchemaType.FLOAT  # needed for native order_by
+        assert schemas["agent_id"] == PayloadSchemaType.KEYWORD
+
+    async def test_preexisting_collections_get_no_indexes(self):
+        fake = _fake_client(set(client_mod._PAYLOAD_INDEXES))
+        client_mod.configure(fake)
+        try:
+            await ensure_collections()
+        finally:
+            client_mod.configure(None)
+        assert fake.create_collection.await_count == 0
+        assert fake.create_payload_index.await_count == 0
+
+    async def test_index_failure_is_nonfatal(self):
+        from unittest.mock import AsyncMock
+        fake = _fake_client(set())
+        fake.create_payload_index = AsyncMock(side_effect=RuntimeError("boom"))
+        client_mod.configure(fake)
+        try:
+            await ensure_collections()  # must not raise
+        finally:
+            client_mod.configure(None)
+        assert fake.create_collection.await_count == len(client_mod._PAYLOAD_INDEXES)
+
+
+# ---------------------------------------------------------------------------
+# Optional API key (QDRANT_API_KEY)
+# ---------------------------------------------------------------------------
+
+class TestApiKey:
+    def test_unset_means_no_auth(self, monkeypatch):
+        monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+        assert qdrant_api_key() is None
+
+    def test_blank_means_no_auth(self, monkeypatch):
+        monkeypatch.setenv("QDRANT_API_KEY", "   ")
+        assert qdrant_api_key() is None
+
+    def test_value_is_trimmed(self, monkeypatch):
+        monkeypatch.setenv("QDRANT_API_KEY", "  k3y \n")
+        assert qdrant_api_key() == "k3y"
+
+    async def test_init_passes_key_to_client(self, monkeypatch):
+        captured: dict = {}
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        monkeypatch.setattr(client_mod, "AsyncQdrantClient", FakeClient)
+        monkeypatch.setenv("QDRANT_API_KEY", "secret")
+        saved = client_mod._client
+        try:
+            await client_mod.init(host="10.0.0.5", port=6433)
+        finally:
+            client_mod._client = saved
+        assert captured["api_key"] == "secret"
+        assert captured["host"] == "10.0.0.5"
+        assert captured["port"] == 6433
+        # qdrant-client would force HTTPS because a key is set; we must say otherwise.
+        assert captured["https"] is False
+
+    def test_https_defaults_off(self, monkeypatch):
+        monkeypatch.delenv("QDRANT_HTTPS", raising=False)
+        assert qdrant_https() is False
+
+    @pytest.mark.parametrize("val", ["1", "true", "YES", " True "])
+    def test_https_opt_in(self, monkeypatch, val):
+        monkeypatch.setenv("QDRANT_HTTPS", val)
+        assert qdrant_https() is True
+
+    async def test_init_https_opt_in_reaches_client(self, monkeypatch):
+        captured: dict = {}
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        monkeypatch.setattr(client_mod, "AsyncQdrantClient", FakeClient)
+        monkeypatch.setenv("QDRANT_HTTPS", "1")
+        saved = client_mod._client
+        try:
+            await client_mod.init(host="h", port=1)
+        finally:
+            client_mod._client = saved
+        assert captured["https"] is True
+
+    async def test_init_without_key_passes_none(self, monkeypatch):
+        captured: dict = {}
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        monkeypatch.setattr(client_mod, "AsyncQdrantClient", FakeClient)
+        monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+        saved = client_mod._client
+        try:
+            await client_mod.init(host="h", port=1)
+        finally:
+            client_mod._client = saved
+        assert captured["api_key"] is None
 
 
 # ---------------------------------------------------------------------------

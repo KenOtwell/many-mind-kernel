@@ -7,7 +7,8 @@
 # (copy .env.example). A QDRANT_HOST argument wins over .env.
 #
 # Defaults:
-#   Qdrant:  Falcon.kenos.one (router DNS name for the Gaming PC / StealthVI)
+#   Qdrant:  Falcon.kenos.one:6433 (router DNS name for the Gaming PC / StealthVI;
+#            the dedicated Qdrant 1.20.1, API key required)
 #   LLM:     Mistral Nemo 12B Q8 on llama-server :8080
 #   Progeny: FastAPI on :8001
 
@@ -18,6 +19,17 @@ if [ -f "$SCRIPT_DIR/.env" ]; then
     set -a; . "$SCRIPT_DIR/.env"; set +a
 fi
 QDRANT_HOST="${1:-${QDRANT_HOST:-Falcon.kenos.one}}"
+# Port: QDRANT_PORT, else QDRANT_REST_PORT (from .env), else the dedicated instance's 6433.
+QDRANT_PORT="${QDRANT_PORT:-${QDRANT_REST_PORT:-6433}}"
+
+# API key: copy ~/.mmk/qdrant_api_key from Falcon (C:\Users\Ken\.mmk\qdrant_api_key) to the same path here.
+QDRANT_KEY_FILE="$HOME/.mmk/qdrant_api_key"
+if [ -r "$QDRANT_KEY_FILE" ]; then
+    QDRANT_API_KEY="$(tr -d '[:space:]' < "$QDRANT_KEY_FILE")"
+else
+    echo "WARNING: no Qdrant API key file at $QDRANT_KEY_FILE - connecting without auth"
+    QDRANT_API_KEY=""
+fi
 LLAMA_SERVER="$HOME/llama.cpp/build/bin/llama-server"
 MODEL="$HOME/models/gguf/mistral-nemo-12b-instruct-q8.gguf"
 VENV="$HOME/Neo/.venv/bin/python"
@@ -30,10 +42,15 @@ LLAMA_LOG="$LOG_DIR/llama-server.log"
 PROGENY_LOG="$LOG_DIR/progeny.log"
 
 echo "=== MMK Progeny Stack ==="
-echo "  Qdrant:  $QDRANT_HOST:6333"
+echo "  Qdrant:  $QDRANT_HOST:$QDRANT_PORT"
 echo "  LLM:     Mistral Nemo 12B → :8080"
 echo "  Progeny: FastAPI → :8001"
 echo ""
+
+# --- Qdrant reachability (readyz needs no key) ---
+if ! curl -s -m 3 -o /dev/null "http://$QDRANT_HOST:$QDRANT_PORT/readyz"; then
+    echo "WARNING: Qdrant not reachable at $QDRANT_HOST:$QDRANT_PORT (check the DNS name, launch-qdrant2.ps1 on Falcon, Windows firewall)"
+fi
 
 # --- Kill any existing instances ---
 pkill -f "llama-server.*8080" 2>/dev/null || true
@@ -67,6 +84,8 @@ done
 echo "[2/2] Starting Progeny... (log: $PROGENY_LOG)"
 cd "$PROJECT"
 QDRANT_HOST="$QDRANT_HOST" \
+QDRANT_REST_PORT="$QDRANT_PORT" \
+QDRANT_API_KEY="$QDRANT_API_KEY" \
 LLM_PROFILE=mistral-nemo \
 LLM_HOST=127.0.0.1 \
 LLM_PORT=8080 \

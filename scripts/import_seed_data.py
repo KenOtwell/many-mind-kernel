@@ -34,7 +34,6 @@ import json
 import logging
 import os
 import re
-import sys
 from pathlib import Path
 from uuid import uuid5, NAMESPACE_DNS
 
@@ -359,7 +358,11 @@ def main() -> None:
         default=os.environ.get("QDRANT_HOST", "127.0.0.1"),
         help="Qdrant host. Default: QDRANT_HOST env or 127.0.0.1",
     )
-    parser.add_argument("--qdrant-port", type=int, default=6333)
+    parser.add_argument(
+        "--qdrant-port", type=int,
+        default=int(os.environ.get("QDRANT_REST_PORT", "6333")),
+        help="Qdrant REST port. Default: QDRANT_REST_PORT env or 6333",
+    )
     parser.add_argument(
         "--lore-only",     action="store_true", help="Import only lore (skip NPC profiles)",
     )
@@ -369,7 +372,13 @@ def main() -> None:
     args = parser.parse_args()
 
     logger.info("Connecting to Qdrant at %s:%d", args.qdrant_host, args.qdrant_port)
-    client = QdrantClient(host=args.qdrant_host, port=args.qdrant_port)
+    # Optional API key (QDRANT_API_KEY env); blank/unset = no auth. Never logged.
+    # qdrant-client forces HTTPS when a key is given, so pass https explicitly (QDRANT_HTTPS=1 to opt in).
+    api_key = os.environ.get("QDRANT_API_KEY", "").strip() or None
+    use_https = os.environ.get("QDRANT_HTTPS", "").strip().lower() in ("1", "true", "yes")
+    client = QdrantClient(
+        host=args.qdrant_host, port=args.qdrant_port, api_key=api_key, https=use_https,
+    )
 
     logger.info("Loading %s on CPU...", MODEL_NAME)
     model = SentenceTransformer(MODEL_NAME, device="cpu")

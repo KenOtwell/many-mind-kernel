@@ -42,13 +42,14 @@ from qdrant_client.models import (
     Fusion,
     FusionQuery,
     MatchValue,
+    PayloadSchemaType,
     PointStruct,
     Prefetch,
     ScoredPoint,
     VectorParams,
 )
 
-from shared.config import settings
+from shared.config import settings, qdrant_api_key, qdrant_https
 from shared.constants import (
     COLLECTION_AGENT_STATE,
     COLLECTION_GOALS,
@@ -99,9 +100,16 @@ async def init(host: str | None = None, port: int | None = None) -> None:
     _port = port or settings.qdrant.rest_port
     # check_compatibility=False: client/server minor-version skew is cosmetic — the API
     # we use (query_points/Prefetch/FusionQuery/upsert/retrieve/scroll) is stable across
-    # the 1.12–1.18 line, so we skip the check to silence the launch mismatch warning.
-    _client = AsyncQdrantClient(host=_host, port=_port, check_compatibility=False)
-    logger.info("Qdrant client initialized → %s:%d", _host, _port)
+    # the 1.12–1.20 line, so we skip the check to silence the launch mismatch warning.
+    _api_key = qdrant_api_key()
+    _client = AsyncQdrantClient(
+        host=_host, port=_port, api_key=_api_key, https=qdrant_https(),
+        check_compatibility=False,
+    )
+    logger.info(
+        "Qdrant client initialized → %s:%d (api key: %s)",
+        _host, _port, "set" if _api_key else "none",
+    )
 
 
 async def health_check() -> bool:
@@ -114,16 +122,67 @@ async def health_check() -> bool:
         return False
 
 
+# Payload indexes created together with a NEW collection (never added to an existing one).
+# These are the fields the code filters on or sorts by. Plain indexes only: tenant-style HNSW
+# (m=0, payload_m) is deferred until the save_id / playthrough partitioning is designed.
+_PAYLOAD_INDEXES: dict[str, tuple[tuple[str, PayloadSchemaType], ...]] = {
+    COLLECTION_NPC_MEMORIES: (
+        ("agent_id", PayloadSchemaType.KEYWORD),
+        ("tier", PayloadSchemaType.KEYWORD),
+        ("game_ts", PayloadSchemaType.FLOAT),
+        ("privacy_level", PayloadSchemaType.KEYWORD),
+        ("event_type", PayloadSchemaType.KEYWORD),
+        ("referents", PayloadSchemaType.KEYWORD),
+        ("location", PayloadSchemaType.KEYWORD),
+    ),
+    COLLECTION_AGENT_STATE: (("agent_id", PayloadSchemaType.KEYWORD),),
+    COLLECTION_WORLD_EVENTS: (
+        ("game_ts", PayloadSchemaType.FLOAT),
+        ("location", PayloadSchemaType.KEYWORD),
+        ("event_type", PayloadSchemaType.KEYWORD),
+    ),
+    COLLECTION_SESSION_CONTEXT: (
+        ("agent_id", PayloadSchemaType.KEYWORD),
+        ("rehydrated", PayloadSchemaType.BOOL),
+    ),
+    COLLECTION_LORE: (("topic", PayloadSchemaType.KEYWORD),),
+    COLLECTION_NPC_PROFILES: (
+        ("slug", PayloadSchemaType.KEYWORD),
+        ("has_personality", PayloadSchemaType.BOOL),
+    ),
+    COLLECTION_GOALS: (("owner", PayloadSchemaType.KEYWORD),),
+}
+
+
+async def _create_payload_indexes(client: AsyncQdrantClient, collection: str) -> None:
+    """Create the standard payload indexes for a freshly created collection.
+
+    Never raises: an index that fails to build is logged and skipped (queries still work
+    unindexed, just slower).
+    """
+    for field_name, schema in _PAYLOAD_INDEXES.get(collection, ()):
+        try:
+            await client.create_payload_index(
+                collection_name=collection, field_name=field_name, field_schema=schema,
+            )
+        except Exception as exc:
+            logger.warning("Payload index %s.%s not created: %s", collection, field_name, exc)
+
+
 async def ensure_collections() -> None:
-    """Create required MMK collections if they don't already exist.
+    """Create required MMK collections (and their payload indexes) if missing.
 
-    Safe to call on startup even when the Gaming PC Qdrant already holds
+    Safe to call on startup even when the Qdrant instance already holds
     data from prior runs. This function NEVER modifies or migrates
-    existing collections.
+    existing collections — indexes are only created for collections it creates
+    in the same call.
 
-    Collections created:
-      skyrim_npc_memories — dual-vector (semantic 384d + emotional 15d)
-      skyrim_agent_state  — single emotional vector (slow buffer = personality)
+    Collections created (see _PAYLOAD_INDEXES for their indexes):
+      skyrim_npc_memories  — dual-vector (semantic 384d + emotional 15d)
+      skyrim_agent_state   — single emotional vector (slow buffer = personality)
+      skyrim_world_events  — dual-vector
+      skyrim_session_context, skyrim_lore, skyrim_npc_profiles — semantic only
+      skyrim_goals         — dual-vector goal attractors
     """
     client = get_client()
     try:
@@ -145,6 +204,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_NPC_MEMORIES)
             logger.info("Created collection: %s", COLLECTION_NPC_MEMORIES)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_NPC_MEMORIES, exc)
@@ -161,6 +221,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_AGENT_STATE)
             logger.info("Created collection: %s", COLLECTION_AGENT_STATE)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_AGENT_STATE, exc)
@@ -178,6 +239,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_WORLD_EVENTS)
             logger.info("Created collection: %s", COLLECTION_WORLD_EVENTS)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_WORLD_EVENTS, exc)
@@ -192,6 +254,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_SESSION_CONTEXT)
             logger.info("Created collection: %s", COLLECTION_SESSION_CONTEXT)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_SESSION_CONTEXT, exc)
@@ -206,6 +269,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_LORE)
             logger.info("Created collection: %s", COLLECTION_LORE)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_LORE, exc)
@@ -221,6 +285,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_NPC_PROFILES)
             logger.info("Created collection: %s", COLLECTION_NPC_PROFILES)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_NPC_PROFILES, exc)
@@ -241,6 +306,7 @@ async def ensure_collections() -> None:
                     ),
                 },
             )
+            await _create_payload_indexes(client, COLLECTION_GOALS)
             logger.info("Created collection: %s", COLLECTION_GOALS)
         except Exception as exc:
             logger.error("Failed to create %s: %s", COLLECTION_GOALS, exc)
