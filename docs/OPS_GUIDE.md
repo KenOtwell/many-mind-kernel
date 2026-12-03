@@ -1,3 +1,5 @@
+> **Historical (March 31, 2026).** Describes the first live bring-up (400 tests, Mistral on :8080, Qdrant on :6333). The startup procedure is superseded by `docs/STARTUP.md`. The "Known Bugs" list below has NOT been re-verified against current code (a June 9 live session ran with NPCs registering and answering). Collections are now 15d on the dedicated Qdrant (:6433).
+
 # MMK Operations Guide — Progeny (Beelink)
 
 *Last updated: March 31, 2026. For the next agent context picking up this work.*

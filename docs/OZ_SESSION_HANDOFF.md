@@ -1,3 +1,5 @@
+> **Historical (April 14, 2026).** Kept for lineage. Its "What's Next" list is largely done or superseded; current status and TODO: Living Doc → "Status & TODO (2026-12-03)". Still true: the `test_connection_error_raises_llm_error` failure is a known Windows-specific artefact, not a regression.
+
 # Oz Session Handoff — April 14, 2026
 
 ## What You're Walking Into

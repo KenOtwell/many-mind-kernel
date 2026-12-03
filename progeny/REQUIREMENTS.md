@@ -1,3 +1,5 @@
+> **Superseded (written before April 2026).** This document predates the Falcon→Progeny `TickPackage` contract and the move of all cognitive work to Progeny. It still describes the old `EventPayload` interface, 9d vectors, "Progeny never embeds" and "Progeny never writes RAW" — all wrong now. Authority: `shared/schemas.py` (the contract) and the Living Doc; `docs/PROGENY_BUILD.md` lists the discrepancies. A rewrite is on the TODO list.
+
 # Progeny Service — Requirements
 
 Stateful mind owner on the Beelink 395AI. Progeny owns the agent minds: event accumulation, harmonic buffers, Many-Mind scheduling, prompt construction, LLM interaction, response parsing, MOD/MAX Qdrant writes. It does NOT handle SKSE I/O, embedding, or emotional projection — those are upstream concerns.

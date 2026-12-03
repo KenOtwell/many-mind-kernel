@@ -1,57 +1,70 @@
 # MMK Startup & Debugging Guide
 
-*For session continuity — what next-you needs to know.*
+*Updated 2026-12-03 (Qdrant cutover). Replaces the March/April bring-up notes. Current status and the TODO list live in the Living Doc: "Status & TODO (2026-12-03)".*
 
-## Service Launch Order
+## Machines and ports
 
-1. **Qdrant** (Gaming PC / Falcon, `Falcon.kenos.one` — address DHCP-reserved on the router)
+Machines are addressed by **router DNS names** (each has a DHCP-reserved address on the router). Never put IPs in committed files. Per-machine overrides go in a gitignored `.env` next to the launch scripts (copy `.env.example`); `launch-falcon.ps1` and `launch-progeny.sh` load it.
+
+**Falcon** — Gaming PC "StealthVI", 9950X3D, `Falcon.kenos.one`.
+
+* Falcon (SKSE relay) — `:8000`
+* xVASynth voice server — `:8008`
+* **Dedicated Qdrant 1.20.1 (what MMK uses)** — REST `:6433` / gRPC `:6434`, LAN-bound, API key required, `C:\Tools\qdrant-mmk\qdrant-1.20.1-windows\qdrant.exe`
+* Shared Qdrant 1.12.1 for OTHER projects — `:6333` / `:6334`, `C:\Tools\qdrant\` (`launch-qdrant.ps1`). MMK no longer talks to it.
+* Docs/dev Qdrant 1.12.1 (`mmk_docs`) — `:6335` / `:6336`, binary `C:\Tools\qdrant-mmk\qdrant.exe` (older instance sharing the folder; see Historical notes)
+
+**Progeny** — Beelink 395AI, `Progeny.kenos.one`: Progeny `:8001`, llama-server `:8080`.
+
+## One-time setup (done on Falcon 2026-12-03; repeat only on a new machine)
+
+1. **API key.** `C:\Users\Ken\.mmk\qdrant_api_key` (ACL: your account only). It is read by `launch-qdrant2.ps1` (server side, passed as `QDRANT__SERVICE__API_KEY` and removed from the session) and by `launch-falcon.ps1` (client side, `QDRANT_API_KEY`). Copy the same file to the Beelink as `~/.mmk/qdrant_api_key` (`chmod 600`); `launch-progeny.sh` reads it there. Never put the key in the repo, in `.env` or in a YAML file.
+2. **Firewall (needs an ELEVATED PowerShell on Falcon).** The LAN adapter is classified *Public* and the new binary has no rule, so Progeny cannot reach Qdrant until you run this (Windows firewall rules take addresses, not names, so it resolves Progeny's address when you run it):
    ```powershell
-   Start-Process -FilePath "C:\Tools\qdrant\qdrant.exe" -WorkingDirectory "C:\Tools\qdrant"
+   $progeny = (Resolve-DnsName Progeny.kenos.one -Type A).IPAddress
+   New-NetFirewallRule -DisplayName "Qdrant MMK 1.20 (Progeny only)" -Direction Inbound -Action Allow `
+     -Protocol TCP -LocalPort 6433,6434 -RemoteAddress $progeny -Profile Any
    ```
-   Verify (on the Gaming PC): `Invoke-RestMethod http://127.0.0.1:6333/collections`
-   Verify (from Progeny): `curl http://Falcon.kenos.one:6333/collections`
-   Progeny finds it through `QDRANT_HOST=Falcon.kenos.one` (`QDRANT_REST_PORT` defaults to 6333).
-   Per-machine host settings live in a gitignored `.env` read by the launch scripts — copy `.env.example`.
-
-2. **Progeny** (Beelink, `Progeny.kenos.one` — address DHCP-reserved on the router)
-   - SSH to Beelink, start Progeny service (port 8001)
-   - Verify: `Invoke-RestMethod http://Progeny.kenos.one:8001/health`
-
-3. **Falcon** (Gaming PC)
+   Then from the Beelink: `curl http://Falcon.kenos.one:6433/readyz` (needs no key). If the Beelink's reserved address ever changes, update the rule.
+3. **Seed data** (lore 238 entries, NPC profiles 1,372) was imported into the new instance. To redo it (safe: deterministic IDs, overwrites in place):
    ```powershell
-   $env:PROGENY_HOST = "Progeny.kenos.one"
-   $env:PROGENY_PORT = "8001"
-   Start-Process python -ArgumentList "-m","uvicorn","falcon.api.server:app","--host","0.0.0.0","--port","8000","--app-dir","C:\Users\Ken\Projects\many-mind-kernel" -WindowStyle Normal
+   $env:QDRANT_API_KEY = (Get-Content $env:USERPROFILE\.mmk\qdrant_api_key -Raw).Trim()
+   $env:QDRANT_REST_PORT = "6433"
+   python scripts\import_seed_data.py
    ```
-   Wait ~12 seconds for model loading, then verify:
-   ```powershell
-   Invoke-RestMethod http://127.0.0.1:8000/health
-   ```
-   Check: `ws_connected: True`, `active_npcs` (0 until Skyrim loads)
+4. Collections and their payload indexes are created by Progeny on startup (`ensure_collections`, only for collections that do not exist yet).
 
-4. **Skyrim** — Launch from MO2 at `C:\Modlists\PandasSovngarde`
-   - AIAgent + Papyrus MessageBox mods must be enabled
-   - `AIAgent.ini` at `mods\AIAgent\SKSE\Plugins\AIAgent.ini` → `SERVER=127.0.0.1 PORT=8000 PATH=/comm.php POLINT=1`
-   - After loading a save, `active_npcs` should climb in Falcon health
+## Launch order
 
-## Health Checks
+1. **Qdrant** (Falcon): `.\launch-qdrant2.ps1` — refuses to start a second copy, loads the key, pins the process to CCD1 (logical processors 16–31, the 32 MB-L3 CCD) so CCD0 (96 MB V-cache) stays free for Skyrim. Dashboard: `http://localhost:6433/dashboard` (it has an API-key field; use the key from the file above).
+2. **Voice** (Falcon): `.\launch-voiceTTS.ps1` — starts xVASynth on CCD1, refuses a second copy. (`restartVoice.ps1` is the manual restart variant.)
+3. **Progeny** (Beelink): `./launch-progeny.sh [QDRANT_HOST]` — starts llama-server and Progeny. Qdrant defaults to `Falcon.kenos.one:6433` (override with `.env` or the argument; `QDRANT_PORT` overrides the port). NOTE: the script still launches Mistral Nemo 12B with `LLM_PROFILE=mistral-nemo`; the model choice from the bake-off is not applied yet (see Living Doc, open decisions). It warns if Qdrant is unreachable.
+4. **Falcon**: `.\launch-falcon.ps1` — loads `.env`, sets the Progeny address (default `Progeny.kenos.one`) and the Qdrant host/port/key (defaults: this PC, 6433), logs to `falcon-<timestamp>.log`. Wait ~12 s for model loading.
+5. **Skyrim** — launch from MO2 at `C:\Modlists\PandasSovngarde`. AIAgent + Papyrus mods enabled; `AIAgent.ini` at `mods\AIAgent\SKSE\Plugins\AIAgent.ini` → `SERVER=127.0.0.1 PORT=8000 PATH=/comm.php POLINT=1`. After loading a save `active_npcs` should climb in Falcon's health.
+
+## Health checks
 
 ```powershell
-# All three at once:
-"Falcon:";  Invoke-RestMethod http://127.0.0.1:8000/health -ErrorAction SilentlyContinue
-"Progeny:"; Invoke-RestMethod http://Progeny.kenos.one:8001/health -ErrorAction SilentlyContinue
-"Qdrant:";  Invoke-RestMethod http://127.0.0.1:6333/collections -ErrorAction SilentlyContinue | Select-Object status
+"Falcon:";  Invoke-RestMethod http://127.0.0.1:8000/health
+"Progeny:"; Invoke-RestMethod http://Progeny.kenos.one:8001/health
+"Qdrant:";  Invoke-RestMethod http://127.0.0.1:6433/readyz            # open; /collections needs the key:
+$k = (Get-Content $env:USERPROFILE\.mmk\qdrant_api_key -Raw).Trim()
+(Invoke-RestMethod http://127.0.0.1:6433/collections -Headers @{ 'api-key' = $k }).result.collections.name
 ```
 
-Falcon health fields:
-- `ws_connected` — WebSocket to Progeny alive?
-- `active_npcs` — NPCs registered via `addnpc` events
-- `queue_depth` — responses waiting for SKSE to poll
+Falcon health fields: `ws_connected` (WebSocket to Progeny alive?), `active_npcs` (NPCs registered via `addnpc`), `queue_depth` (responses waiting for SKSE to poll).
 
-## Test Scripts
+## Qdrant client notes
+
+* `QDRANT_HOST`, `QDRANT_REST_PORT`, `QDRANT_GRPC_PORT`, `QDRANT_API_KEY` configure every client (Falcon, Progeny, `scripts/import_seed_data.py`). Blank/unset key = no auth.
+* `qdrant-client` silently switches to HTTPS whenever an API key is given, so the code passes `https` explicitly: plain HTTP by default, `QDRANT_HTTPS=1` to opt in. On this LAN the key therefore travels unencrypted: it keeps casual and accidental access out; it is not strong transport security.
+* Verified 2026-12-03: the installed `qdrant-client` 1.15.1 works against server 1.20.1 for the calls the code makes (RRF prefetch/fusion, filtered named-vector queries, native `order_by`, retrieve, scroll). Qdrant recommends keeping the client within one minor version of the server; upgrade the client in a dedicated Windows venv if you hit API skew (the global user site-packages are shared with other projects).
+* Native Windows cannot run Qdrant's filesystem safety check ("Filesystem type check is not supported on this platform"). A hard-kill/restart test passed, but treat storage as probably-fine, not proven: take snapshots and copy them off this volume (not scheduled yet).
+
+## Test scripts
 
 ```powershell
-# Direct WebSocket round-trip (bypasses Falcon, talks to Progeny directly):
+# Direct WebSocket round-trip (bypasses Falcon, talks to Progeny directly; uses PROGENY_HOST/PROGENY_PORT):
 python scripts/test_ws_roundtrip.py
 
 # Simple data-only tick (no LLM):
@@ -63,62 +76,29 @@ $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($data))
 Invoke-WebRequest -Uri "http://127.0.0.1:8000/comm.php?DATA=$b64" -Method Get
 ```
 
-## Known Working
+Unit tests: `python -m pytest -q --ignore=scripts` (735 pass, 2026-12-03; `test_llm_client::test_connection_error_raises_llm_error` fails on Windows because of platform-specific httpx behaviour (a timeout instead of a connection error) — known, not a regression).
 
-- **Full WebSocket round-trip**: `test_ws_roundtrip.py` → Progeny → LLM (13s) → turn_response with NPC dialogue ✅
-- **SKSE event parsing**: All event types parse correctly (inputtext/inputtext_s=player input, request=local, addnpc/info*/etc.=accumulate) ✅
-- **GET+POST routing**: SKSE DLL sends GET with base64 query params, Falcon accepts both ✅
-- **WebSocket non-blocking**: Progeny processes turns via `asyncio.create_task()`, receive loop stays alive ✅
-- **tick_id**: Must be UUID format (uuid4), not plain string ✅
+## Known working (last live session 2026-06-09, Falcon logs)
 
-## Current Bug: `active_npcs` stays 0
+* SKSE event parsing; STT input arrives as `inputtext_s` via `/streamv2.php`; GET+POST routing; WebSocket round-trip; NPC dialogue plus `SetBehavior` commands (Mood / Confidence / Assistance).
+* Everything since then (layer-hygiene refactor, Act schema, 15d emotional vectors, lore in the system prompt, the Qdrant cutover) is covered by unit tests only — **no live session since June 9**.
 
-**Symptom**: After save reload, Falcon health shows `active_npcs: 0` even though SKSE is sending events.
-
-**The NPC registration path**:
-1. SKSE sends `addnpc` event as GET with base64 data
-2. `routes.py` → `_handle_skse_request()` → `parse_event()` → `parse_typed_data("addnpc", data)`
-3. `tick_accumulator.push()` checks `event.event_type == "addnpc" and event.parsed_data`
-4. If `parsed_data` has a `"name"` key, NPC is added to `_active_npc_ids`
-
-**Likely failure points**:
-- `parse_event()` may not recognize the raw wire data as `addnpc` (event type detection)
-- The SKSE DLL may send `addnpc` with a different prefix or encoding than expected
-- `parse_typed_data()` may fail on real SKSE `addnpc` payloads (43+ fields, different from test data)
-- `parsed_data` may be `None` if parsing throws an exception, so the NPC never registers
-- `init` event may fire AFTER `addnpc` events, clearing the registry
-
-**Debug approach**:
-1. Add logging to `_handle_skse_request()` to print raw event type + first 100 chars of data for every event
-2. Add logging to `tick_accumulator.push()` when `addnpc` arrives — log whether `parsed_data` is None
-3. Check if `init` fires after `addnpc` (ordering issue)
-4. Compare real SKSE `addnpc` base64 payload against test data
-
-**Quick debug command** (add temporarily to `_handle_skse_request` after parse_event):
-```python
-if parsed.event_type == "addnpc":
-    logger.warning("ADDNPC raw: %s", parsed.data[:200])
-    pd = parse_typed_data("addnpc", parsed.data)
-    logger.warning("ADDNPC parsed: name=%s, result_type=%s", pd.get("name") if pd else "NONE", type(pd))
-```
-
-## Uncommitted Changes
-
-- `falcon/api/routes.py` — added `ws_connected` to health endpoint (diagnostic, should commit)
-
-## Architecture Quick Reference
+## Architecture quick reference
 
 ```
-SKSE DLL (GET /comm.php?DATA=<base64>) → Falcon (parse, accumulate, tick) 
+SKSE DLL (GET /comm.php?DATA=<base64>) → Falcon (parse, accumulate, tick)
     → WebSocket ws://progeny:8001/ws → Progeny (ingest, LLM, respond)
     → WebSocket turn_response → Falcon (_handle_turn_response → wire format → queue)
     → SKSE polls request → dequeue → NPC speaks
 ```
 
-- Falcon: `C:\Users\Ken\Projects\many-mind-kernel\falcon\`
-- Progeny: runs on Beelink (`Progeny.kenos.one`)
-- Qdrant: `C:\Tools\qdrant\qdrant.exe` (ports 6333/6334), reachable on the LAN as `Falcon.kenos.one`
-- MO2: `C:\Modlists\PandasSovngarde`
-- CHIM mod: `C:\Modlists\PandasSovngarde\mods\AIAgent`
-- Papyrus compiler: see `docs/The_Many_Mind_Kernel_Living_Doc.md` → Papyrus Build Toolchain section
-- AIAgent.log: `%USERPROFILE%\Documents\My Games\Skyrim VR\SKSE\AIAgent.log`
+* Falcon: `C:\Users\Ken\Projects\many-mind-kernel\falcon\` · Progeny: runs on the Beelink (`Progeny.kenos.one`)
+* MO2: `C:\Modlists\PandasSovngarde` · CHIM mod: `C:\Modlists\PandasSovngarde\mods\AIAgent`
+* Papyrus compiler: see Living Doc → Papyrus Build Toolchain
+* AIAgent.log: `%USERPROFILE%\Documents\My Games\Skyrim VR\SKSE\AIAgent.log`
+
+## Historical notes
+
+* **`active_npcs` stays 0 (April 2026).** Suspected causes at the time: `init` clearing the NPC registry after `addnpc` events, or `addnpc` payload parsing. The June 9 live logs show NPCs registered and answering, so it no longer blocks play, but the root cause was never confirmed and the March `OPS_GUIDE.md` list of "known bugs" has not been re-verified.
+* **`C:\Tools\qdrant-mmk` holds two installs.** The root `qdrant.exe` (1.12.1) with `storage\` and `config.yaml` is the older docs/dev instance (`mmk_docs`, ports 6335/6336). The dedicated MMK instance lives beside it in `qdrant-1.20.1-windows\` with `config-1.20.yaml` and `storage-1.20\`. Always start the new one with `launch-qdrant2.ps1`; running the root `qdrant.exe` with no arguments binds the default port 6333 and can silently share it with the shared server.
+* **Voice launcher.** The old `launch-voiceTTS.ps1` used `cmd /c start "" /affinity FF00 ...`, which Windows PowerShell 5.1 mangles (it drops the empty title argument, so `start` opens a bare `cmd` instead of the server) and whose mask FF00 lay inside the V-cache CCD. It now uses `Start-Process` plus an explicit CCD1 mask.

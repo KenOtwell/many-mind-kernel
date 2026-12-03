@@ -278,9 +278,11 @@ When NPCs are in scripted quest sequences, the Creation Engine's quest AI owns t
 
 ## Current State
 
-**GitHub**: https://github.com/KenOtwell/many-mind-kernel (public, MIT). Falcon + Progeny code, shared schemas, **466 tests passing**. Both Falcon (StealthVI) and Progeny (Beelink) pull from this repo.
+**GitHub**: https://github.com/KenOtwell/many-mind-kernel (public, MIT). Falcon + Progeny code, shared schemas, **735 tests passing (1 known Windows-only failure; 466 at the April writing of this section)**. Both Falcon (StealthVI) and Progeny (Beelink) pull from this repo.
 
-**Qdrant Instance**: Native Windows binary, ports 6333 (REST) / 6334 (gRPC), bound to `0.0.0.0` (LAN-accessible). Progeny connects over LAN.
+**Dimension note (2026-12-03)**: this section predates the 15d emotional schema (mindcore schema v2, November 2026). Wherever it says 9d, read 15d: 14 named axes + the residual at index 14. Indices 0–7 (fear, anger, love, disgust, excitement, sadness, joy, safety) are unchanged. Current status and the TODO list are in **Status & TODO (2026-12-03)** below.
+
+**Qdrant Instances** (updated 2026-12-03): the MMK uses a **dedicated Qdrant 1.20.1** on Falcon — REST 6433 / gRPC 6434, LAN-bound, API key required (see Qdrant Infrastructure). The shared Qdrant 1.12.1 on 6333/6334 serves other projects and is no longer used by the MMK. Progeny connects over the LAN. The rest of this section was written for the original single instance on 6333.
 
 **Shared Enrichment Layer** (committed, in `shared/`):
 * `emotional.py` — 384d → 9d semagram projection. Basis loading, single/batch projection, residual computation. Used by both Falcon and Progeny.
@@ -320,12 +322,14 @@ When NPCs are in scripted quest sequences, the Creation Engine's quest AI owns t
 
 **Keys-over-wire loop**: Progeny writes LLM utterances to Qdrant via enrichment wrapper, sets `utterance_key` on responses. Falcon resolves key to text for wire formatting.
 
-**MMK Qdrant Collections** (5 new, 17 total):
-* `skyrim_npc_memories` — dual named vectors (semantic:384d + emotional:9d), indexes: agent_id, tier, game_ts, privacy_level
+**MMK Qdrant Collections** (7 `skyrim_*` collections on the dedicated 1.20.1 instance; payload indexes are created together with each collection):
+* `skyrim_npc_memories` — dual named vectors (semantic:384d + emotional:15d), indexes: agent_id, tier, game_ts, privacy_level, event_type, referents, location
 * `skyrim_world_events` — dual vectors, indexes: event_type, location, game_ts
 * `skyrim_session_context` — single semantic:384d, index: agent_id
-* `skyrim_agent_state` — single emotional:9d, index: agent_id
-* `skyrim_lore` — single semantic:384d, index: topic
+* `skyrim_agent_state` — single emotional:15d, index: agent_id
+* `skyrim_lore` — single semantic:384d, index: topic (seeded: 238 Oghma entries)
+* `skyrim_npc_profiles` — semantic:384d, indexes: slug, has_personality (seeded: 1,372 profiles)
+* `skyrim_goals` — dual named vectors (semantic:384d + emotional:15d), index: owner
 
 **ChIM Source Code** (local reference copies, NOT dependencies):
 * `docs/AIAgent/` — Complete AIAgent mod: SKSE DLL, Papyrus source (.psc), PrismaUI overlay (HTML/CSS/JS), ESP plugin
@@ -360,6 +364,92 @@ The system was initially designed for vanilla + CHIM. A rich behavior modlist ch
 * **Nether's Follower Framework (NFF)**: our `is_follower` detection and `MakeFollower` command must be NFF-aware. NFF manages follower factions differently from vanilla. Verify `is_follower` flag against NFF's follower faction formIDs, not just vanilla `0x0005c84e`.
 * **Pre-populated NPC histories**: by the time the player first speaks to an NPC, that NPC may already have a rich adopted history from RDO relationship dialogue, ambient barks, reaction events. Cold-start NPCs are not cold — they are nascent. This amplifies the Cold-Start Identity Formation pathway described above.
 * **Panda's Sovngarde was designed as the richest non-LLM NPC experience possible**, using volume of scripted behavior to approximate cognitive depth. MMK adds the actual cognition layer. The scripted behavior becomes the training data; the system provides the mind.
+
+## Status & TODO (2026-12-03)
+
+*Written after a review of the repo, the live Qdrant instances and the Falcon logs. Each item says what backs it: **[verified]** = checked in code, data or a run during this review; **[docs]** = taken from a document and not re-checked; **[unverified]** = could not be checked.*
+
+### Where things stand
+
+* **Last live Skyrim session: 2026-06-09** [verified: Falcon logs]. Player speech arrived as `inputtext_s`; NPCs (Bryst, Deem-Ja) answered in character and issued `SetBehavior` Mood / Confidence / Assistance commands. Everything since — the layer-hygiene refactor, the Act schema and dopamine wiring, the Ornith profile, 15d emotional vectors, verbatim lore in the system prompt, the Qdrant cutover — is covered by unit tests only (**735 pass, 1 known Windows-only failure**) [verified]. None of it has been exercised live.
+* **Emotional schema is 15d** [verified]: mindcore `MOOD_AXIS_SCHEMA_VERSION=2` — 14 named axes (fear, anger, love, disgust, excitement, sadness, joy, safety, surprise, trust, shame, awe, nostalgia, awkwardness) plus the residual at index 14 (`RESIDUAL_INDEX`). MMK branch `irad` (migration commit `23fec79`; the Qdrant cutover and these docs follow it on the same branch).
+* **Qdrant** [verified]: dedicated **1.20.1** on Falcon — REST 6433 / gRPC 6434, LAN-bound, API key required (`~\.mmk\qdrant_api_key`), process pinned to CCD1 so the V-cache CCD stays free for Skyrim, dashboard installed. Seven `skyrim_*` collections with 15d `emotional` vectors and payload indexes, seeded with 238 lore entries and 1,372 NPC profiles. The shared 1.12.1 server on 6333 (other projects) is no longer used by the MMK; the 1,844 test-era memories there (all RAW, six agent IDs, payload key `text`) were not migrated. `qdrant-client` 1.15.1 works against 1.20.1 for the call shapes the code uses.
+* **Lore and prompt** [verified]: `docs/prompts/SkyrimLore.txt` (about 1,278 tokens) is inserted verbatim into the system message. The Oghma collection (`skyrim_lore`) is seeded, but `MemoryRetriever.retrieve_lore` has no caller.
+* **Model and runtime** [docs]: the model bake-off is finished (Qwen3.6-35B-A3B UD-Q6_K and Ornith-1.0-35B kept strict JSON at 100% with thinking off; Gemma 4 26B-A4B showed batched-prefill numerics differences), but `launch-progeny.sh` still starts Mistral Nemo 12B Q8 with `LLM_PROFILE=mistral-nemo`. The Beelink side was not inspected in this review [unverified].
+* **Voice** [partly verified]: Falcon-owned xVASynth TTS delivers audio through per-voicetype placeholder WAVs (`falcon/src/tts.py`). Whether audio plays in game is [unverified] since June. The old `launch-voiceTTS.ps1` never launched the server under PowerShell 5.1 (`cmd start` dropped its empty title argument); it was rewritten with `Start-Process` and a CCD1 affinity mask, whose approach was tested [verified].
+* **Launchers** [verified on Falcon, 2026-12-03]: `launch-qdrant2.ps1` (single-instance guard, auth, CCD1 pinning, data persisted across restart), `launch-voiceTTS.ps1` (server up on :8008, affinity `0xFFFF0000`) and `launch-falcon.ps1` (`/health` answers; log shows the Qdrant client on 127.0.0.1:6433 with the key set; Progeny WebSocket correctly refused while Progeny is down). `launch-progeny.sh` was edited but has not been run on the Beelink [unverified]. Machines are addressed by router DNS names (`Falcon.kenos.one`, `Progeny.kenos.one`, DHCP-reserved) with per-machine overrides in a gitignored `.env` (see `.env.example`); no IPs in committed files.
+
+### Known defects (found in this review)
+
+1. **Recalled RAW memories carry no text** [verified]. Live RAW writes go through `mindcore.qdrant_wrapper.ingest`, which stores `text`; `memory_retrieval.py` reads `payload["content"]`. MOD / MAX / RECON points (written by `MemoryWriter`) use `content` and are unaffected.
+2. **`game_ts` mixes two clocks** [verified in old data: values from 4.1e6 to 1.78e9]. Recency decay compares wall time with game time, so it is effectively a no-op; `scroll_filtered(order_by=...)` sorts client-side after the limit, so arc compression can see an arbitrary subset of an NPC's RAW points.
+3. **NPC and player positions are never wired** [verified]: `position=None` / `player_position=None` TODOs in `progeny/api/routes.py`, so distance tiering never activates.
+4. **Progeny handles only `goodnight`** among session events [verified]. `init`, `wipe`, `playerdied` and `waitstop` have no rollback ("Dragon Break"), so loading an older save leaves its future memories in place.
+5. **LLM `new_memories` are parsed and dropped; `active_task` is never assigned** [verified].
+6. **No playthrough partitioning** [verified]: nothing carries a `save_id`; `agent_id` collides across saves, and the deterministic point IDs for agent state and goals omit any save identity.
+7. **No filesystem safety check on native Windows** [verified]: Qdrant logs "Filesystem type check is not supported on this platform". A hard-kill/restart test passed on a small collection; no snapshots are scheduled.
+8. **Documentation drift** [verified]: `progeny/REQUIREMENTS.md` still describes the pre-April architecture (bannered as superseded; a rewrite is pending); the Current State section above is partly April-era.
+
+### TODO (priority order)
+
+**P0 — first live session**
+
+1. Beelink side: Windows firewall rule for :6433/:6434 (needs an elevated PowerShell; see `docs/STARTUP.md`), copy the key file, confirm reachability, choose the model and update `launch-progeny.sh`, confirm the 15d `mindcore` (`IRAD` branch) is installed there.
+2. Fix the RAW `text` / `content` payload mismatch with tests (ideally together with a single payload schema).
+3. End-to-end smoke test (stub, then Progeny, then Falcon), then a live Skyrim session; confirm in-game voice.
+
+**P1 — sustained play and multiple playthroughs**
+
+4. `save_id` partitioning: composite tenant key `save_id/agent_id` with per-tenant HNSW, `save_id` in deterministic IDs; Progeny handling for `init` / `wipe` / `playerdied` (rollback); decide how to treat memories from an abandoned branch when an older save is loaded.
+5. Separate `game_ts` from `wall_ts`, repair recency decay, use native `order_by` in compression.
+6. Idempotent provisioning script with versioned collections behind aliases; scheduled snapshots copied off the volume; Task Scheduler auto-start for Qdrant; DHCP reservation for Falcon.
+7. Wire NPC and player positions from `util_location_npc` so distance tiering works in crowds.
+
+**P2 — enrichment**
+
+8. Store `new_memories` with a provenance flag (self-narrated, never in RAW); SKSE / Papyrus activity reporting (AI package, owning quest, scene) so narration is grounded in what the engine reports.
+9. Daily-life lore with faceted retrieval (role × place × time); classify the six new axes in the valence sets; map the Surprised mood to the `surprise` axis; learned-expectation violations as surprise.
+10. Goal planner, lifecycle state machine and constraint inhibition (documented above as not built).
+
+**P3 — research (mindcore `IRAD`, not blocking)**
+
+11. Ledger / arc experiments (Tom Sawyer), SCPC operators, D-RoPE.
+
+### Open decisions
+
+* Which model and `LLM_PROFILE` the Beelink serves.
+* Source of `save_id`: a server-side `MMK_SAVE_ID` setting now, or a Papyrus-generated GUID stored in the save itself later.
+* Where off-volume Qdrant snapshots are copied.
+* Retire or keep the docs/dev Qdrant instance (`mmk_docs`, :6335). Its `config.yaml` was overwritten during the Qdrant setup and has been reconstructed from the description under Qdrant Infrastructure.
+
+### Handoff note for WARP-Progeny (the Beelink agent) — 2026-12-03
+
+*From the Falcon-side agent (Warp/Oz) after the Qdrant cutover. Pull branch `irad` (`git log -5` shows the cutover commits) and read `docs/STARTUP.md` first. Append dated findings under "Findings from the Beelink" below so the Falcon side sees them after its next pull. Nothing on the Beelink has been verified by the Falcon side.*
+
+**State you are inheriting**
+
+* The dedicated Qdrant 1.20.1 runs on Falcon (`Falcon.kenos.one`): REST :6433 / gRPC :6434, API key required. Ken created the Windows firewall rule for 6433/6434 (Beelink addresses only) on 2026-12-03. It holds the seven `skyrim_*` collections (15d emotional vectors, empty of memories) plus seeded lore (238) and NPC profiles (1,372).
+* Falcon-side launchers (`launch-qdrant2.ps1`, `launch-falcon.ps1`, `launch-voiceTTS.ps1`) were run and verified. `launch-progeny.sh` was merged with Ken's `.env` / DNS-name scheme and extended (`QDRANT_PORT`, key file, reachability warning) but has not been run.
+
+**Your checklist, in order**
+
+1. `git pull` in `~/Neo` (branch `irad`). Make sure the venv has `mindcore` from the `IRAD` branch of github.com/KenOtwell/mindcore (the 15d schema): `python -c "import mindcore.constants as c; print(c.EMOTIONAL_DIM)"` must print `15`. If it prints `9`, the wrong mindcore is installed — stop and report.
+2. Key: Ken copies `C:\Users\Ken\.mmk\qdrant_api_key` from Falcon to `~/.mmk/qdrant_api_key` on the Beelink; `chmod 600`. Never commit, print or paste the key.
+3. Reachability: `curl -s -o /dev/null -w '%{http_code}\n' http://Falcon.kenos.one:6433/readyz` should print 200 (no key needed). Then `curl -s -H "api-key: $(cat ~/.mmk/qdrant_api_key)" http://Falcon.kenos.one:6433/collections` should list seven collections. If readyz fails, check that `Falcon.kenos.one` resolves (`getent hosts Falcon.kenos.one`), that `launch-qdrant2.ps1` is running on Falcon, and the firewall rule — report it, do not change Falcon's firewall yourself.
+4. `pip show qdrant-client` and compare with Falcon's 1.15.1 (verified against server 1.20.1). Report any difference. A UserWarning about an API key on an insecure connection is expected: plain HTTP on the LAN is deliberate.
+5. `python -m pytest -q --ignore=scripts`: Falcon sees 735 passed and 1 known Windows-only failure; report your numbers.
+6. `./launch-progeny.sh` (Qdrant defaults to `Falcon.kenos.one:6433`; copy `.env.example` to `.env` for local overrides). It still starts Mistral Nemo 12B with `LLM_PROFILE=mistral-nemo`: do NOT change the model until Ken decides (open decision below).
+7. `curl http://127.0.0.1:8001/health` on the Beelink and report the output. Progeny's startup runs `ensure_collections`, which creates nothing because every collection already exists.
+
+**Rules of engagement**
+
+* Edit freely: `launch-progeny.sh` and Beelink-local configuration. Please do not edit `progeny/src/memory_retrieval.py`, `progeny/src/qdrant_client.py` or the `mindcore` wrapper: the Falcon side plans to fix the RAW `text` / `content` payload mismatch there next (P0 #2). If you must touch them, say so here first.
+* There is no playthrough partitioning yet (`save_id` is P1): anything Progeny writes while you test lands in the real `skyrim_*` collections. Prefer the stub and `scripts/test_ws_roundtrip.py` with throwaway agent IDs, and tell Ken what to delete. Do not delete or recreate collections.
+* Never commit secrets. Commit small on `irad`, `git pull --rebase` before pushing, and append findings below.
+
+**Findings from the Beelink** (append here, dated)
+
+* (none yet)
 
 ## SKSE Wire Protocol
 
@@ -2242,7 +2332,7 @@ Progeny receives typed event packages from Falcon and does everything: embedding
 * Handles connection management, health monitoring
 
 **`client.py`** — Qdrant wrapper [Progeny]
-* Connection to Qdrant REST API over LAN (GamingPC:6333)
+* Connection to Qdrant REST API over LAN (GamingPC:6433, API key)
 * Health checks with auto-reconnect
 * Dual-vector upsert/search support (named vectors)
 * ALL read and write operations for RAW, MOD, and MAX tiers
@@ -2257,10 +2347,10 @@ Progeny receives typed event packages from Falcon and does everything: embedding
 
 ## New Qdrant Collections
 
-All new collections use **dual named vectors** where applicable:
+All new collections use **dual named vectors** where applicable (emotional vectors are **15d** since schema v2; the 9d figures in this list predate November 2026):
 
 * `skyrim_npc_memories` — Per-NPC memories at all tiers
-    * Named vectors: `semantic` (384d, all-MiniLM), `emotional` (9d, harmonics semagram)
+    * Named vectors: `semantic` (384d, all-MiniLM), `emotional` (15d, harmonics semagram; 9d before schema v2)
     * Payload: npc_name, player_name, location, cell, gamets, dialogue_type, compression_tier (RAW/MOD/MAX), utterance, referent_agents[], arc_id (links raw points to their arc summary), data_type (event/bio/summary), sensory_tags[]
 * `skyrim_world_events` — Game events and world state deltas
     * Named vectors: `semantic` (384d)
@@ -2307,28 +2397,34 @@ Source: clone `abeiro/HerikaServer`, extract from `data/` directory and PHP arra
 * Fallback: cloud API (Groq, OpenAI, Anthropic) — config toggle, same prompt, same response schema
 * sentence-transformers (all-MiniLM-L6-v2): ~200MB RAM, CPU — moved to Beelink to keep Falcon minimal
 * Progeny FastAPI server: stateful — maintains per-agent harmonic buffers, event accumulation, all cognitive work
-* Direct Qdrant access over LAN (GamingPC:6333) for ALL read/write tiers
+* Direct Qdrant access over LAN (GamingPC:6433, API key) for ALL read/write tiers
 * Receives typed event packages from Falcon, returns response bundles
 
 ## Qdrant Infrastructure
 
-### Production Instance (Gaming PC)
-* Location: `C:\Tools\qdrant\qdrant.exe`
-* Ports: **6333** (REST) / **6334** (gRPC)
-* 17 collections (~1.2M+ points, 5 MMK collections added March 2026)
-* Both Falcon (localhost) and Progeny (LAN) connect here
-* Hosts all `skyrim_*` collections for the MMK
+### Dedicated MMK Instance (Gaming PC) — Qdrant 1.20.1 (since 2026-12-03)
+* Location: `C:\Tools\qdrant-mmk\qdrant-1.20.1-windows\qdrant.exe`, config `C:\Tools\qdrant-mmk\config-1.20.yaml`, storage `C:\Tools\qdrant-mmk\storage-1.20\`
+* Ports: **6433** (REST) / **6434** (gRPC), bound to `0.0.0.0`; API key required (`~\.mmk\qdrant_api_key`, passed to the server by `launch-qdrant2.ps1`); web dashboard at `/dashboard`
+* Hosts the seven `skyrim_*` collections (15d emotional vectors, payload indexes created with each collection); seeded with 238 lore entries and 1,372 NPC profiles
+* Process pinned to CCD1 (logical processors 16–31) so the V-cache CCD stays free for Skyrim; thread caps in the config (`max_workers 8`, `max_search_threads 6`, `optimizer_cpu_budget 4`)
+* Windows firewall: the LAN adapter is classified Public and the binary has no rule — an elevated `New-NetFirewallRule` for 6433/6434 scoped to the Beelink addresses is required (see `docs/STARTUP.md`)
+* Native Windows cannot run Qdrant's filesystem check; take snapshots and copy them off the volume
+
+### Shared Instance (Gaming PC) — Qdrant 1.12.1, other projects
+* Location: `C:\Tools\qdrant\qdrant.exe` (`launch-qdrant.ps1`); ports **6333** / **6334**
+* About 24 collections for other projects (e.g. `garden_archive`, ~1.1M points). The old test-era MMK `skyrim_*` collections (9d) still sit here, but the MMK no longer uses them
+* Do not upgrade in place: Qdrant storage compatibility spans one minor version, so 1.12 → 1.20 would need eight sequential steps
 
 ### Development / Docs Instance (Gaming PC)
 * Location: `C:\Tools\qdrant-mmk\qdrant.exe`
-* Ports: **6335** (REST) / **6336** (gRPC)
+* Ports: **6335** (REST) / **6336** (gRPC) — NOTE: its `config.yaml` was overwritten by an earlier Qdrant setup script on 2026-11-14 and reconstructed from this description on 2026-12-03; the root `qdrant.exe` with no `--config-path` binds the default 6333, so always pass `--config-path config.yaml`
 * Config: `host: 0.0.0.0` for LAN accessibility
 * Hosts `mmk_docs` collection (living doc sections, 384d semantic vectors, 18 points)
 * Seeder: `C:\Tools\qdrant-mmk\seed_living_doc.py` — chunks by ## heading, embeds with MiniLM, upserts
 * Purpose: semantic search over project documentation for context during development
 
 ### Shipping to Beelink
-* Progeny connects to Gaming PC Qdrant over LAN (GamingPC:6333)
+* Progeny connects to the dedicated Qdrant on the Gaming PC over the LAN (GamingPC:6433, API key from `~/.mmk/qdrant_api_key`)
 * No separate Qdrant instance needed on Beelink — all vector storage lives on Gaming PC
 * Progeny deployment: Python virtualenv + `many-mind-kernel/progeny/` + Ollama
 * Connection config in `shared/config.py`: Qdrant host/port, Ollama host/port

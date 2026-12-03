@@ -1,3 +1,5 @@
+> **Historical (March 2026 build prompt) — superseded.** Progeny is built. Where this prompt disagrees with the code, trust the code and the Living Doc ("Current State", "Status & TODO"). Notable changes since: emotional vectors are **15d** (mindcore schema v2: 14 named axes + residual at index 14; the 9d bases and `emotional_bases_9d.npz` references below are obsolete); Qdrant is the dedicated 1.20.1 instance on :6433 with an API key (see `docs/STARTUP.md`); the LLM runs on llama-server, not Ollama; Falcon does read Qdrant (utterance text by key) and owns TTS.
+
 # Progeny Build Prompt
 
 *For the next Syn. Read `docs/REHYDRATION.md` first for project context and who Ken is.*
