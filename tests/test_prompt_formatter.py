@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from shared.config import settings
 from shared.constants import EMOTIONAL_DIM
 from shared.schemas import TypedEvent
 from progeny.src.event_accumulator import AgentBuffer, TurnContext
 from progeny.src.agent_scheduler import ScheduledAgent
 from progeny.src.prompt_formatter import (
     build_prompt, SYSTEM_PROMPT, SYSTEM_PROMPT_BASE, INSTRUCTION_PROMPT,
-    WORLD_LORE, compose_system_prompt, load_world_lore,
+    WORLD_LORE, compose_system_prompt, load_world_lore, build_shared_prefix,
 )
+from tests.fixtures.factories import prompt_payload
 
 
 def _make_context(
@@ -39,18 +43,19 @@ def _make_roster(agent_ids: list[str]) -> list[ScheduledAgent]:
 
 
 class TestMessageStructure:
-    def test_two_messages(self):
+    def test_message_count_follows_layout(self):
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
-        messages = build_prompt(ctx, roster)
-        assert len(messages) == 2
+        assert len(build_prompt(ctx, roster, split_stable=True)) == 3
+        assert len(build_prompt(ctx, roster, split_stable=False)) == 2
 
     def test_message_roles(self):
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
-        messages = build_prompt(ctx, roster)
-        assert messages[0]["role"] == "system"
-        assert messages[1]["role"] == "user"
+        for split in (True, False):
+            messages = build_prompt(ctx, roster, split_stable=split)
+            assert messages[0]["role"] == "system"
+            assert all(m["role"] == "user" for m in messages[1:])
 
     def test_system_prompt_content(self):
         ctx = _make_context()
@@ -66,7 +71,97 @@ class TestMessageStructure:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        assert "valid JSON" in messages[1]["content"]
+        assert "valid JSON" in messages[-1]["content"]
+
+
+class TestMessageLayout:
+    """The stable group context travels as its own chat message (llama.cpp prefix reuse)."""
+
+    def _two_ticks(self):
+        """Two ticks that differ only in tick-fresh content, same stable layer."""
+        from progeny.src.event_accumulator import TieredMemory
+        gm = TieredMemory(compressed=["Earlier: the market"], keywords=["market | cart"])
+        a = _make_context("Hello there", active_npc_ids=["Lydia", "Belethor"])
+        a.group_memory = gm
+        b = _make_context("Different words entirely", active_npc_ids=["Lydia", "Belethor"])
+        b.group_memory = TieredMemory(
+            compressed=list(gm.compressed), keywords=list(gm.keywords),
+            verbatim=[{"role": "Lydia", "content": "A new line of speech."}],
+        )
+        return a, b
+
+    def test_split_layout_shape(self):
+        ctx = _make_context(active_npc_ids=["Lydia", "Belethor"])
+        messages = build_prompt(ctx, _make_roster(["Lydia"]),
+                                all_active_npc_ids=["Lydia", "Belethor"], split_stable=True)
+        assert [m["role"] for m in messages] == ["system", "user", "user"]
+        stable = json.loads(messages[1]["content"])
+        assert list(stable) == ["group_context_stable"]
+        assert "location" in stable["group_context_stable"]
+        rest = json.loads(messages[2]["content"].split("\n\n")[0])
+        assert set(rest) == {"group_context", "agents", "player_input"}
+        # The stable keys moved out of group_context; the fresh ones stayed.
+        assert "location" not in rest["group_context"]
+        assert "present_npcs" in rest["group_context"]
+        assert messages[2]["content"].endswith(INSTRUCTION_PROMPT)
+
+    def test_split_and_merged_carry_the_same_content(self):
+        ctx = _make_context(active_npc_ids=["Lydia", "Belethor"])
+        ctx.agent_buffers["Lydia"].dialogue_history = [{"role": "user", "content": "Hi"}]
+        roster = _make_roster(["Lydia", "Belethor"])
+        split = build_prompt(ctx, roster, split_stable=True)
+        merged = build_prompt(ctx, roster, split_stable=False)
+        assert prompt_payload(split) == prompt_payload(merged)
+        assert split[0] == merged[0]
+
+    def test_stable_message_is_byte_identical_across_ticks_and_rows(self):
+        a, b = self._two_ticks()
+        ids = ["Lydia", "Belethor"]
+        stables = {
+            build_prompt(ctx, _make_roster([who]), all_active_npc_ids=ids, split_stable=True)[1]["content"]
+            for ctx in (a, b) for who in ids
+        }
+        assert len(stables) == 1, "stable layer must not vary with the tick, the row or the player's words"
+
+    def test_system_message_is_identical_across_layouts_and_ticks(self):
+        a, b = self._two_ticks()
+        roster = _make_roster(["Lydia"])
+        systems = {
+            build_prompt(ctx, roster, split_stable=s)[0]["content"]
+            for ctx in (a, b) for s in (True, False)
+        }
+        assert systems == {SYSTEM_PROMPT}
+
+    def test_provided_stable_prefix_is_used_verbatim(self):
+        ctx = _make_context(active_npc_ids=["Lydia", "Belethor"])
+        ids = ["Lydia", "Belethor"]
+        prefix = build_shared_prefix(ctx, ids)
+        messages = build_prompt(ctx, _make_roster(["Lydia"]), all_active_npc_ids=ids,
+                                stable_prefix=prefix, split_stable=True)
+        assert messages[1]["content"] == prefix
+        # ...and building it inline gives the same bytes as the pre-built one.
+        inline = build_prompt(ctx, _make_roster(["Lydia"]), all_active_npc_ids=ids, split_stable=True)
+        assert inline[1]["content"] == prefix
+
+    def test_urgency_trims_the_stable_layer(self):
+        """Crisis strips shared_history from the stable message, as it did when merged."""
+        from progeny.src.event_accumulator import TieredMemory
+        from mindcore.harmonic_buffer import EmotionalDelta
+        ctx = _make_context()
+        ctx.group_memory = TieredMemory(compressed=["old summary"], keywords=["anchor"])
+        crisis = {"Lydia": EmotionalDelta(semagram=[0.0] * 9, delta=[0.0] * 9, curvature=0.8,
+                                          snap=0.5, coherence=0.3, lambda_t=0.9)}
+        stable = json.loads(build_prompt(ctx, _make_roster(["Lydia"]), emotional_deltas=crisis,
+                                         split_stable=True)[1]["content"])["group_context_stable"]
+        assert "shared_history" not in stable
+        assert "shared_anchors" in stable
+
+    @pytest.mark.parametrize("strict, expected_messages", [(True, 2), (False, 3)])
+    def test_default_follows_profile_strict_alternation(self, monkeypatch, strict, expected_messages):
+        """Mistral/Llama-style templates reject consecutive user turns, so they keep one."""
+        monkeypatch.setattr(settings.model, "strict_alternation", strict)
+        messages = build_prompt(_make_context(), _make_roster(["Lydia"]))
+        assert len(messages) == expected_messages
 
 
 class TestDataPayload:
@@ -74,8 +169,7 @@ class TestDataPayload:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert "agents" in data
         assert "player_input" in data
         assert "group_context" in data
@@ -84,8 +178,7 @@ class TestDataPayload:
         ctx = _make_context(active_npc_ids=["Lydia", "Belethor"])
         roster = _make_roster(["Lydia", "Belethor"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert "present_npcs" in data["group_context"]
         assert set(data["group_context"]["present_npcs"]) == {"Lydia", "Belethor"}
 
@@ -93,24 +186,21 @@ class TestDataPayload:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert "location" in data["group_context"]
 
     def test_player_input_included(self):
         ctx = _make_context("Tell me about dragons")
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert data["player_input"]["text"] == "Tell me about dragons"
 
     def test_agent_count_matches_roster(self):
         ctx = _make_context(active_npc_ids=["Lydia", "Belethor", "Ysolda"])
         roster = _make_roster(["Lydia", "Belethor", "Ysolda"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert len(data["agents"]) == 3
 
 
@@ -119,8 +209,7 @@ class TestAgentBlocks:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
         assert agent["agent_id"] == "Lydia"
         assert "tier" in agent
@@ -136,8 +225,7 @@ class TestAgentBlocks:
         ]
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
         assert len(agent["dialogue_history"]) == 2
 
@@ -153,8 +241,7 @@ class TestAgentBlocks:
         ]
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
         assert len(agent["recent_events"]) == 1
 
@@ -162,8 +249,7 @@ class TestAgentBlocks:
         ctx = _make_context()
         roster = [ScheduledAgent(agent_id="Lydia", tier=0, ticks_since_last_action=5)]
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         assert data["agents"][0]["ticks_since_last_action"] == 5
 
 
@@ -214,8 +300,7 @@ class TestFactPoolIntegration:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster, fact_pool=pool)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "shared_knowledge" in gc
         assert "Dragon attacked" in gc["shared_knowledge"]
@@ -232,8 +317,7 @@ class TestFactPoolIntegration:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster, fact_pool=pool)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
         assert "private_knowledge" in agent
         assert "Overheard Thalmor plot" in agent["private_knowledge"]
@@ -244,8 +328,7 @@ class TestFactPoolIntegration:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)  # no fact_pool
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         # No private_knowledge key when no facts
         assert "private_knowledge" not in data["agents"][0]
 
@@ -258,8 +341,7 @@ class TestFactPoolIntegration:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster, fact_pool=pool)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "lore" in gc
         assert "Skyrim" in gc["lore"][0]
@@ -275,8 +357,7 @@ class TestGroupTimeline:
         )
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "shared_recent" in gc
         assert gc["shared_recent"][0]["content"] == "Watch out!"
@@ -290,8 +371,7 @@ class TestGroupTimeline:
         )
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "shared_history" in gc
         assert "Watch out" in gc["shared_history"][0]
@@ -305,8 +385,7 @@ class TestGroupTimeline:
         )
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "shared_anchors" in gc
         assert "dragon" in gc["shared_anchors"][0]
@@ -316,8 +395,7 @@ class TestGroupTimeline:
         ctx = _make_context()  # default TieredMemory is empty
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "shared_recent" not in gc
         assert "shared_history" not in gc
@@ -345,8 +423,7 @@ class TestCurvatureTruncation:
         roster = _make_roster(["Lydia"])
         # No emotional deltas → urgency = 0.0
         messages = build_prompt(ctx, roster, fact_pool=pool)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
 
         assert "shared_recent" in gc
@@ -373,8 +450,7 @@ class TestCurvatureTruncation:
         )
         deltas = {"Lydia": high_curv_delta}
         messages = build_prompt(ctx, roster, emotional_deltas=deltas)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
 
         # Anchors survive
@@ -402,8 +478,7 @@ class TestCurvatureTruncation:
         )
         deltas = {"Lydia": high_curv_delta}
         messages = build_prompt(ctx, roster, emotional_deltas=deltas)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
 
         # Deep memory stripped under crisis
@@ -427,8 +502,7 @@ class TestCurvatureTruncation:
         roster = _make_roster(["Lydia"])
         # No deltas → urgency = 0.0
         messages = build_prompt(ctx, roster)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agent = data["agents"][0]
 
         assert "dialogue_history" in agent
@@ -447,8 +521,7 @@ class TestTierScaling:
     """
 
     def _parse_agents(self, messages):
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         return {a["agent_id"]: a for a in data["agents"]}
 
     def test_tier0_has_full_buffers(self):
@@ -654,8 +727,7 @@ class TestGroupDisplay:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster, harmonic_state=state)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         gc = data["group_context"]
         assert "group_display" in gc
         assert len(gc["group_display"]) == 1
@@ -670,8 +742,7 @@ class TestGroupDisplay:
         ctx = _make_context()
         roster = _make_roster(["Lydia"])
         messages = build_prompt(ctx, roster, harmonic_state=state)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         # group_display should be empty or absent
         display = data["group_context"].get("group_display", [])
         assert display == []

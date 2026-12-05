@@ -6,6 +6,7 @@ TickPackage for a specific scenario. Used by wire_protocol and round-trip tests.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -200,3 +201,22 @@ def _lydia_metadata() -> NpcMetadata:
         actor_values=ActorValues(Aggression=1, Confidence=2, Morality=3, Mood=0, Assistance=2),
         is_follower=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Prompt inspection (works for both chat layouts built by prompt_formatter)
+# ---------------------------------------------------------------------------
+
+def prompt_payload(messages: list[dict]) -> dict:
+    """Return the prompt's data payload as one dict, whatever the message layout.
+
+    merged layout: [system, user(all)]                 -> that JSON object
+    split layout:  [system, user(stable), user(rest)]  -> rest, with the stable layer
+                   (group_context_stable) folded back into group_context, so tests can
+                   assert on content without caring how it was packaged.
+    """
+    data = json.loads(messages[-1]["content"].split("\n\n")[0])
+    if len(messages) > 2:
+        stable = json.loads(messages[1]["content"])["group_context_stable"]
+        data["group_context"] = {**stable, **data.get("group_context", {})}
+    return data

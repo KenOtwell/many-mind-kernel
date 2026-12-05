@@ -31,6 +31,7 @@ from progeny.src.event_accumulator import AgentBuffer, TurnContext
 from mindcore.harmonic_buffer import HarmonicState
 from progeny.src.modulators import build_modulators
 from progeny.src.prompt_formatter import build_prompt
+from tests.fixtures.factories import prompt_payload
 
 
 # ---------------------------------------------------------------------------
@@ -159,12 +160,10 @@ class TestEndToEndModulatorsTierScaling:
         )
 
         # Parse and verify structure
-        assert len(messages) == 2
         assert messages[0]["role"] == "system"
-        assert messages[1]["role"] == "user"
+        assert all(m["role"] == "user" for m in messages[1:])
 
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agents = {a["agent_id"]: a for a in data["agents"]}
 
         # Tier 0 (Lydia): full buffers, emotional dynamics with snap/tension
@@ -209,8 +208,7 @@ class TestEndToEndModulatorsTierScaling:
             state.update(name, CALM_SEMAGRAM)
 
         messages = build_prompt(ctx, roster, harmonic_state=state)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
 
         assert "group_context" in data
         assert "agents" in data
@@ -232,8 +230,7 @@ class TestEndToEndModulatorsTierScaling:
             all_active_npc_ids=["Lydia", "Belethor", "Ysolda", "Heimskr"],
             harmonic_state=state,
         )
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         display = data["group_context"].get("group_display", [])
 
         # All four should have non-zero emotional state → appear in display
@@ -258,8 +255,7 @@ class TestEndToEndModulatorsTierScaling:
         deltas = {name: state.get_delta(name) for name in ctx.active_npc_ids}
         messages = build_prompt(ctx, roster, harmonic_state=state,
                                 emotional_deltas=deltas)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agents = {a["agent_id"]: a for a in data["agents"]}
 
         # Compare serialized sizes — T0 should be much larger than T3
@@ -292,8 +288,7 @@ class TestEndToEndModulatorsTierScaling:
         deltas = {name: state.get_delta(name) for name in ctx.active_npc_ids}
         messages = build_prompt(ctx, roster, harmonic_state=state,
                                 emotional_deltas=deltas)
-        json_part = messages[1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(messages)
         agents = {a["agent_id"]: a for a in data["agents"]}
 
         # Lydia (T0) has full buffers — check residual (RESIDUAL_INDEX)

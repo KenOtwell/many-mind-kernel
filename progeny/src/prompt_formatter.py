@@ -18,9 +18,27 @@ gives every agent social awareness without explicit theory-of-mind.
 The fast buffer IS the non-verbal channel: who looks tense, who just
 flinched, who's calm. Medium/slow buffers stay private (internal).
 
-Zero context rot: nothing stale survives from the previous prompt.
-Continuity comes from harmonic buffers and Qdrant retrieval, not from
+Zero context rot: nothing stale survives from the previous prompt. Continuity comes from harmonic buffers and Qdrant retrieval, not from
 the prompt carrying forward.
+
+Message layout (chosen for llama.cpp prefix reuse on hybrid-recurrent models):
+
+  split (default; any profile without strict_alternation):
+      [system]  rules + lore                        — identical every turn
+      [user]    {"group_context_stable": ...}       — Layer 1a, identical until the shared timeline grows
+      [user]    {"group_context": ..., "agents": ..., "player_input": ...} + instruction
+  merged (strict_alternation profiles, e.g. Mistral/Llama 3 templates reject consecutive user turns):
+      [system]  rules + lore
+      [user]    one JSON object holding everything, instruction last
+
+Why split: a hybrid model (Qwen3.6: Gated DeltaNet + attention) can only resume from a saved recurrent-state
+checkpoint, and llama-server writes one at the start of the LAST user message. With one user message that is
+right after the system prompt, so a turn reuses only the system prompt. With the stable layer as its own
+message the checkpoint lands after it, and the next turn (or the next NPC) reuses system + Layer 1a too.
+Measured on Qwen3.6-35B-A3B, 4 NPCs: reuse across ticks 2,234 -> 2,605 of 2,655 shareable tokens and a warm
+concurrent turn 10.7 s -> 9.0 s (docs/The_Many_Mind_Kernel_Living_Doc.md, 2026-12-03 night entry). The stable
+message must stay byte-identical while its content is unchanged, so it is built once per tick by
+build_shared_prefix() and never re-serialized.
 """
 from __future__ import annotations
 
@@ -31,6 +49,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from shared.config import settings
 from shared.constants import EMOTIONAL_AXES, EMOTIONAL_DIM, ZERO_SEMAGRAM
 from progeny.src.agent_scheduler import ScheduledAgent
 from progeny.src.event_accumulator import TieredMemory, TurnContext
@@ -77,6 +96,9 @@ ACTIONS (for things dials can't express — use sparingly):
 
 PROMPT STRUCTURE:
   group_context: shared scene — what everyone present can see and sense.
+    The slowly changing part of it (location, shared history, shared knowledge, lore) may arrive
+    earlier as group_context_stable, in its own message ahead of the one holding group_context,
+    agents[] and player_input. Read the two as one scene.
     group_display: each NPC's observable demeanor (their emotional "face").
     Axes ({EMOTIONAL_DIM} values, this order): {_AXIS_LEGEND}. Every base_vector, demeanor \
 and updated_harmonics.base_vector uses this order. Tension = how volatile they appear.
@@ -254,16 +276,41 @@ def build_prompt(
     speech_earshot: dict | None = None,
     identities: dict[str, Any] | None = None,
     stable_prefix: str | None = None,
+    split_stable: bool | None = None,
 ) -> list[dict[str, str]]:
-    """Build the 2-message chat completion array for a dispatch group.
+    """Build the chat completion array for a dispatch group.
 
     If stable_prefix is provided (pre-serialized Layer 1a from
-    build_shared_prefix()), it is prepended to the user content and
-    Layer 1a is not rebuilt. This enables KV prefix cache reuse across
-    NPCs in the same dispatch batch.
+    build_shared_prefix()), Layer 1a is not rebuilt. This enables KV prefix
+    cache reuse across NPCs in the same dispatch batch.
 
-    Returns [{"role": "system", "content": ...}, {"role": "user", "content": ...}]
+    split_stable selects the message layout (see the module docstring):
+      True  -> [system, user(stable layer), user(rest + instruction)]
+      False -> [system, user(everything + instruction)]
+      None  -> split unless the active model profile needs strict role
+               alternation (settings.model.strict_alternation).
     """
+    if split_stable is None:
+        split_stable = not settings.model.strict_alternation
+
+    if split_stable:
+        if stable_prefix is None:
+            present_ids = (all_active_npc_ids if all_active_npc_ids is not None
+                           else [a.agent_id for a in roster])
+            stable_prefix = build_shared_prefix(
+                turn_context, present_ids, fact_pool, _urgency(emotional_deltas))
+        data_payload = _build_data_payload(
+            turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
+            fact_pool, memory_bundles, speech_earshot, identities,
+            skip_stable=True,
+        )
+        rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": stable_prefix},
+            {"role": "user", "content": rest},
+        ]
+
     data_payload = _build_data_payload(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,

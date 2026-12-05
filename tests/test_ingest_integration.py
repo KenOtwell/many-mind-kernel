@@ -18,7 +18,7 @@ from progeny.src.event_accumulator import EventAccumulator
 from progeny.src.game_clock import GameClock
 from progeny.src.agent_scheduler import AgentScheduler
 from progeny.src.llm_client import GenerateResult
-from tests.fixtures.factories import make_turn_package, make_data_package
+from tests.fixtures.factories import make_turn_package, make_data_package, prompt_payload
 
 
 @pytest.fixture(autouse=True)
@@ -175,9 +175,9 @@ class TestPromptPassedToLLM:
                     headers={"Content-Type": "application/json"},
                 )
 
-        assert len(captured_messages) == 2
-        json_part = captured_messages[1]["content"].split("\n\n")[0]
-        data_msg = json.loads(json_part)
+        assert captured_messages[0]["role"] == "system"
+        assert all(m["role"] == "user" for m in captured_messages[1:])
+        data_msg = prompt_payload(captured_messages)
         assert data_msg["player_input"]["text"] == "Tell me about dragons"
 
     @pytest.mark.asyncio
@@ -189,8 +189,7 @@ class TestPromptPassedToLLM:
         async def capture_generate(messages, **kwargs):
             captured_calls.append(list(messages))
             # Return response for whichever agent is in this group
-            json_part = messages[1]["content"].split("\n\n")[0]
-            data = json.loads(json_part)
+            data = prompt_payload(messages)
             agent_ids = [a["agent_id"] for a in data["agents"]]
             return GenerateResult(content=_mock_llm_response(agent_ids))
 
@@ -209,8 +208,7 @@ class TestPromptPassedToLLM:
         all_agent_ids = []
         all_group_contexts = []
         for call in captured_calls:
-            json_part = call[1]["content"].split("\n\n")[0]
-            data = json.loads(json_part)
+            data = prompt_payload(call)
             all_agent_ids.extend(a["agent_id"] for a in data["agents"])
             all_group_contexts.append(data.get("group_context", {}))
         assert sorted(all_agent_ids) == ["Belethor", "Lydia"]
@@ -358,8 +356,7 @@ class TestRemindingQueue:
                 )
 
         # First turn: prior_remindings was empty, so no state_history injected
-        json_part = captured_prompts[0][1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(captured_prompts[0])
         agent = data["agents"][0]
         assert "state_history" not in agent
 
@@ -416,8 +413,7 @@ class TestRemindingQueue:
                 )
 
         # The prior reminding should appear in the agent's state_history
-        json_part = captured_prompts[0][1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(captured_prompts[0])
         agent = data["agents"][0]
         assert "state_history" in agent
         assert "summaries" in agent["state_history"]
@@ -466,8 +462,7 @@ class TestRemindingQueue:
                 )
 
         # The old "Old memory" should NOT appear in the second prompt
-        json_part = captured_prompts[0][1]["content"].split("\n\n")[0]
-        data = json.loads(json_part)
+        data = prompt_payload(captured_prompts[0])
         agent = data["agents"][0]
         # state_history should be absent or not contain the old memory
         summaries = agent.get("state_history", {}).get("summaries", [])
