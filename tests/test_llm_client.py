@@ -101,3 +101,66 @@ class TestHealthCheck:
     async def test_unreachable_returns_false(self):
         result = await health_check()
         assert result is False
+
+
+def _patch_client(monkeypatch, body: dict, captured: list):
+    """Replace httpx.AsyncClient with a stub that records the request json and returns `body`."""
+    class MockResponse:
+        status_code = 200
+        def json(self):
+            return body
+        def raise_for_status(self):
+            pass
+
+    class MockClient:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+        async def post(self, url, **kwargs):
+            captured.append(kwargs.get("json"))
+            return MockResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: MockClient())
+
+
+class TestMaxTokens:
+    @pytest.mark.asyncio
+    async def test_request_carries_the_configured_cap(self, monkeypatch):
+        captured: list = []
+        _patch_client(monkeypatch, _mock_chat_response("{}"), captured)
+        configure(LLMConfig(host="127.0.0.1", port=19999, retry_attempts=0, max_tokens=300))
+        await generate([{"role": "user", "content": "x"}])
+        assert captured[0]["max_tokens"] == 300
+
+    @pytest.mark.asyncio
+    async def test_zero_means_no_cap(self, monkeypatch):
+        captured: list = []
+        _patch_client(monkeypatch, _mock_chat_response("{}"), captured)
+        configure(LLMConfig(host="127.0.0.1", port=19999, retry_attempts=0, max_tokens=0))
+        await generate([{"role": "user", "content": "x"}])
+        assert "max_tokens" not in captured[0]
+
+    @pytest.mark.asyncio
+    async def test_truncated_reply_is_flagged_and_logged(self, monkeypatch, caplog):
+        body = {"choices": [{"message": {"content": '{"responses": [{"agent_id": "Ly'},
+                             "finish_reason": "length"}],
+                "timings": {"predicted_n": 1024}}
+        _patch_client(monkeypatch, body, [])
+        configure(LLMConfig(host="127.0.0.1", port=19999, retry_attempts=0, max_tokens=1024))
+        with caplog.at_level("WARNING", logger="progeny.src.llm_client"):
+            result = await generate([{"role": "user", "content": "x"}])
+        assert result.finish_reason == "length"
+        assert any("truncated" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_normal_reply_reports_stop(self, monkeypatch):
+        _patch_client(monkeypatch, _mock_chat_response("{}"), [])
+        result = await generate([{"role": "user", "content": "x"}])
+        assert result.finish_reason == "stop"
+
+    def test_default_and_env_override(self, monkeypatch):
+        monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+        assert LLMConfig().max_tokens == 1024
+        monkeypatch.setenv("LLM_MAX_TOKENS", "512")
+        assert LLMConfig().max_tokens == 512

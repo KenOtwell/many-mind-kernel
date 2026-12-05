@@ -132,18 +132,32 @@ def _try_strict_parse(
     if not isinstance(raw_responses, list):
         return None
 
-    # Index by agent_id for lookup
+    # Index by agent_id for lookup. Models sometimes key the entry "name" instead (seen with
+    # Qwen3.6); accept it rather than silently dropping a correct reply.
     response_map: dict[str, dict] = {}
     for entry in raw_responses:
-        if isinstance(entry, dict) and "agent_id" in entry:
-            response_map[entry["agent_id"]] = entry
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("agent_id")
+        if key is None and entry.get("name") is not None:
+            key = entry["name"]
+            logger.warning("Response entry keyed by 'name' (%r), not 'agent_id'; accepting it", key)
+        if isinstance(key, str):
+            response_map[key] = entry
+
+    # One agent asked for and one unlabeled-or-mislabeled entry returned: it can only be that agent.
+    if (len(expected_agent_ids) == 1 and expected_agent_ids[0] not in response_map
+            and len(raw_responses) == 1 and isinstance(raw_responses[0], dict)):
+        logger.warning("Single response entry does not name %r; using it positionally",
+                       expected_agent_ids[0])
+        response_map[expected_agent_ids[0]] = raw_responses[0]
 
     # Build AgentResponse for each expected agent in order
     results = []
     for agent_id in expected_agent_ids:
         entry = response_map.get(agent_id)
         if entry:
-            results.append(_parse_agent_entry(entry))
+            results.append(_parse_agent_entry({**entry, "agent_id": agent_id}))
         else:
             # LLM skipped this agent — graceful degradation
             results.append(AgentResponse(
@@ -224,6 +238,8 @@ def _parse_acts(raw: Any) -> list[Act]:
 
     acts = []
     for item in raw:
+        if isinstance(item, str):  # bare act name
+            item = {"name": item}
         if not isinstance(item, dict):
             continue
         name = item.get("name", "")
@@ -261,6 +277,8 @@ def _parse_actions(raw: Any) -> list[ActionCommand]:
 
     actions = []
     for item in raw:
+        if isinstance(item, str):  # models list bare command names: ["MoveTo", "ComeCloser"]
+            item = {"command": item}
         if not isinstance(item, dict):
             continue
         command = item.get("command", "")
@@ -295,6 +313,8 @@ def _parse_memories(raw: Any) -> list[NewMemory]:
         return []
     memories = []
     for item in raw:
+        if isinstance(item, str):  # models list bare strings
+            item = {"text": item}
         if isinstance(item, dict) and "text" in item:
             text = str(item["text"]).strip()
             if text:

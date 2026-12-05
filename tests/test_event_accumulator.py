@@ -643,3 +643,151 @@ class TestEarshotBitvector:
         acc.ingest(pkg)
         assert len(acc._agent_buffers) == 0
         assert acc._earshot_index.get("Lydia") is None
+
+
+# ---------------------------------------------------------------------------
+# CHIM placeholder names and duplicate player _speech pairs (defect 11)
+# ---------------------------------------------------------------------------
+
+def _player_speech(listener: str, distance: float | None, companions: list[str] | None = None,
+                   game_ts: float = 200.0) -> TypedEvent:
+    """A player `_speech` event as the game sends it (the player is the speaker)."""
+    parsed = {
+        "speaker": "Ken", "listener": listener, "speech": "Watch my back",
+        "location": "Whiterun", "companions": companions or ["Bryst", "Deem-Ja"],
+    }
+    if distance is not None:
+        parsed["distance"] = distance
+    return TypedEvent(event_type="_speech", local_ts="2024-01-01T00:00:00", game_ts=game_ts,
+                      raw_data="Watch my back", parsed_data=parsed)
+
+
+PLACEHOLDER = "#HERIKA_NPC1#"
+
+
+class TestPlaceholderNames:
+    def test_placeholder_detection(self):
+        from progeny.src.event_accumulator import _is_non_agent, _is_placeholder_name
+        assert _is_placeholder_name(PLACEHOLDER)
+        assert _is_placeholder_name("#HERIKA_NPC12#")
+        for name in ("Lydia", "", "#", "##", "Deem-Ja", None):
+            assert not _is_placeholder_name(name)
+        assert _is_non_agent(PLACEHOLDER) and _is_non_agent("Player") and _is_non_agent("")
+        assert not _is_non_agent("Lydia")
+
+    def test_placeholder_listener_never_becomes_a_buffer(self):
+        acc = EventAccumulator()
+        pkg = TickPackage(
+            events=[_player_speech(PLACEHOLDER, None), make_inputtext_event()],
+            active_npc_ids=["Deem-Ja", "Bryst"],
+        )
+        acc.ingest(pkg)
+        assert PLACEHOLDER not in acc._agent_buffers
+
+    def test_placeholder_companion_is_not_given_a_fact_bit(self):
+        from progeny.src.fact_pool import FactPool
+        pool = FactPool()
+        acc = EventAccumulator(fact_pool=pool)
+        speech = _player_speech("Deem-Ja", 3.0, companions=["Bryst", "#HERIKA_NPC2#"])
+        acc.ingest(TickPackage(events=[speech], active_npc_ids=["Deem-Ja", "Bryst"]))
+        assert "#HERIKA_NPC2#" not in pool.bit_index.all_names()
+        assert "#HERIKA_NPC2#" not in acc._earshot_index.all_names()
+
+
+class TestDuplicateSpeechPairs:
+    """Every player utterance arrives twice with one game_ts: real listener, then (or first) a placeholder."""
+
+    def _ingest_pair(self, real_first: bool):
+        acc = EventAccumulator()
+        real = _player_speech("Deem-Ja", 3.0)
+        fake = _player_speech(PLACEHOLDER, None)
+        events = [real, fake] if real_first else [fake, real]
+        acc.ingest(TickPackage(events=events + [make_inputtext_event()],
+                               active_npc_ids=["Deem-Ja", "Bryst"]))
+        return acc
+
+    def test_real_listener_wins_when_placeholder_arrives_last(self):
+        acc = self._ingest_pair(real_first=True)
+        assert acc._speech_earshot["listener"] == "Deem-Ja"
+        assert acc._speech_earshot["distance"] == 3.0
+
+    def test_real_listener_wins_when_placeholder_arrives_first(self):
+        acc = self._ingest_pair(real_first=False)
+        assert acc._speech_earshot["listener"] == "Deem-Ja"
+
+    def test_addressee_and_companions_get_the_right_entries(self):
+        acc = self._ingest_pair(real_first=True)
+        acc.record_player_input("Watch my back")
+        assert PLACEHOLDER not in acc._agent_buffers
+        direct = acc._agent_buffers["Deem-Ja"].dialogue_history
+        assert direct and direct[0]["content"] == "Watch my back"
+        overheard = acc._agent_buffers["Bryst"].dialogue_history
+        assert overheard and "Player [to Deem-Ja]" in overheard[0]["content"]
+        assert not any(PLACEHOLDER in e["content"] for b in acc._agent_buffers.values()
+                       for e in b.dialogue_history)
+
+    def test_a_later_utterance_replaces_the_earlier_context(self):
+        """The merge only applies within one game_ts; a new utterance always replaces the old context."""
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[_player_speech("Deem-Ja", 3.0, game_ts=200.0)],
+                               active_npc_ids=["Deem-Ja"]))
+        acc.ingest(TickPackage(events=[_player_speech("Bryst", 4.0, game_ts=300.0)],
+                               active_npc_ids=["Bryst"]))
+        assert acc._speech_earshot["listener"] == "Bryst"
+        # a placeholder-only utterance at a new game_ts is still the latest context
+        acc.ingest(TickPackage(events=[_player_speech(PLACEHOLDER, None, game_ts=400.0)],
+                               active_npc_ids=["Bryst"]))
+        assert acc._speech_earshot["listener"] == PLACEHOLDER
+
+    def test_reset_clears_the_pair_state(self):
+        acc = self._ingest_pair(real_first=True)
+        assert acc._speech_earshot_ts == 200.0
+        acc.ingest(TickPackage(events=[_init_event()], active_npc_ids=[]))
+        assert acc._speech_earshot is None and acc._speech_earshot_ts is None
+
+
+class TestPlaceholderBlock:
+    """Progeny-side guard: a placeholder pair-mate that sneaks through never reaches routing or the fact pool."""
+
+    def _pair_tick(self, order: str):
+        from progeny.src.fact_pool import FactPool
+        pool = FactPool()
+        acc = EventAccumulator(fact_pool=pool)
+        real, fake = _player_speech("Deem-Ja", 3.0), _player_speech(PLACEHOLDER, None)
+        events = [real, fake] if order == "real_first" else [fake, real]
+        ctx = acc.ingest(TickPackage(events=events + [make_inputtext_event()],
+                                     active_npc_ids=["Deem-Ja", "Bryst"]))
+        return acc, pool, ctx
+
+    def test_pair_becomes_one_fact_in_either_order(self):
+        for order in ("real_first", "fake_first"):
+            _, pool, _ = self._pair_tick(order)
+            speech_facts = [f for f in pool._facts.values() if f.category == "speech"]
+            assert len(speech_facts) == 1, order
+
+    def test_only_the_real_event_is_routed(self):
+        """One `_speech` lands in both its speaker's and its listener's buffer; the placeholder one in neither."""
+        acc, _, ctx = self._pair_tick("fake_first")
+        routed = [e for b in ctx.agent_buffers.values() for e in b.events]
+        assert routed, "the real event should have been routed"
+        assert all(e.parsed_data["listener"] == "Deem-Ja" for e in routed)
+        assert len({id(e) for e in routed}) == 1
+        assert PLACEHOLDER not in ctx.agent_buffers
+
+    def test_a_lone_placeholder_event_is_kept_but_never_an_agent(self):
+        """With no better pair-mate there is nothing to prefer; it is still not allowed to become an agent."""
+        acc = EventAccumulator()
+        ctx = acc.ingest(TickPackage(events=[_player_speech(PLACEHOLDER, None), make_inputtext_event()],
+                                     active_npc_ids=["Deem-Ja"]))
+        assert PLACEHOLDER not in ctx.agent_buffers
+
+    def test_different_lines_at_the_same_game_ts_are_not_merged(self):
+        a, b = _player_speech("Deem-Ja", 3.0), _player_speech("Bryst", 4.0)
+        b.parsed_data["speech"] = "A different sentence"
+        from progeny.src.event_accumulator import _inferior_speech_duplicates
+        assert _inferior_speech_duplicates([a, b]) == set()
+
+    def test_identical_real_duplicates_collapse_to_the_first(self):
+        from progeny.src.event_accumulator import _inferior_speech_duplicates
+        a, b = _player_speech("Deem-Ja", 3.0), _player_speech("Deem-Ja", 3.0)
+        assert _inferior_speech_duplicates([a, b]) == {id(b)}

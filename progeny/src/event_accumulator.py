@@ -30,6 +30,50 @@ _DIALOGUE_TYPES: frozenset[str] = frozenset({"chat", "_speech"})
 # IDs that are never NPC agents — skip buffer creation and adoption
 _NON_AGENT_IDS: frozenset[str] = frozenset({"Player", ""})
 
+
+def _is_placeholder_name(name: object) -> bool:
+    """CHIM placeholder such as "#HERIKA_NPC1#": a stand-in for a name the engine did not resolve."""
+    return isinstance(name, str) and len(name) > 2 and name.startswith("#") and name.endswith("#")
+
+
+def _is_non_agent(name: object) -> bool:
+    """True for names that must never become an agent buffer, addressee or companion."""
+    return name in _NON_AGENT_IDS or _is_placeholder_name(name)
+
+
+def _speech_context_quality(ctx: dict) -> int:
+    """How informative a _speech context is: a real listener counts most, then a distance."""
+    score = 0
+    listener = ctx.get("listener", "")
+    if listener and not _is_non_agent(listener):
+        score += 2
+    if ctx.get("distance") is not None:
+        score += 1
+    return score
+
+
+def _speech_key(event: TypedEvent) -> tuple:
+    """Identity of a spoken line: the game sends one utterance more than once with the same three."""
+    pd = event.parsed_data or {}
+    return (event.game_ts, pd.get("speaker", ""), pd.get("speech", event.raw_data))
+
+
+def _inferior_speech_duplicates(events: list[TypedEvent]) -> set[int]:
+    """`id()`s of `_speech` events that duplicate a better event in the same tick.
+
+    CHIM sends each player utterance twice (same game_ts, speaker and text): once with the real
+    listener and a distance, once with a placeholder listener such as "#HERIKA_NPC1#". Only the best
+    of each group is routed, so the other never becomes a second fact, buffer event or Qdrant write.
+    Falcon is expected to drop it first; this is the Progeny-side guard if one sneaks through.
+    """
+    best: dict[tuple, tuple[int, int]] = {}
+    speech = [e for e in events if e.event_type == "_speech" and e.parsed_data]
+    for e in speech:
+        key, quality = _speech_key(e), _speech_context_quality(e.parsed_data)
+        if key not in best or quality > best[key][0]:
+            best[key] = (quality, id(e))
+    return {id(e) for e in speech if best[_speech_key(e)][1] != id(e)}
+
 logger = logging.getLogger(__name__)
 
 
@@ -138,6 +182,8 @@ class EventAccumulator:
         # Earshot context from the most recent _speech event — who can hear
         # the player when inputtext arrives. None = no speech context yet.
         self._speech_earshot: Optional[dict] = None
+        # game_ts of the event that set _speech_earshot (the pair shares one game_ts)
+        self._speech_earshot_ts: Optional[float] = None
         # ATMS fact pool — bitvector-tagged world knowledge
         self._fact_pool = fact_pool
         # Group-level shared timeline — the canonical record of "what happened"
@@ -178,7 +224,13 @@ class EventAccumulator:
                     self._fact_pool.bit_index.get_or_assign(npc_id)
                     self._fact_pool.ensure_lore_bits(npc_id)
 
+        duplicates = _inferior_speech_duplicates(package.events)
+        if duplicates:
+            logger.debug("Dropping %d duplicate _speech event(s) (placeholder or less informative)", len(duplicates))
+
         for event in package.events:
+            if id(event) in duplicates:
+                continue
             event_type = event.event_type
 
             # Player input detection (Progeny's autonomous decision)
@@ -189,7 +241,18 @@ class EventAccumulator:
 
             # Stash _speech earshot context for gating record_player_input
             if event_type == "_speech" and event.parsed_data:
-                self._speech_earshot = event.parsed_data
+                # CHIM sends each player utterance twice with the same game_ts: once with the real
+                # listener (and distance), once with a placeholder listener. Keep the more
+                # informative one, whichever arrives last.
+                keep_prior = (
+                    self._speech_earshot is not None
+                    and self._speech_earshot_ts == event.game_ts
+                    and _speech_context_quality(self._speech_earshot)
+                    > _speech_context_quality(event.parsed_data)
+                )
+                if not keep_prior:
+                    self._speech_earshot = event.parsed_data
+                    self._speech_earshot_ts = event.game_ts
 
             # Session lifecycle
             if event_type in SESSION_TYPES:
@@ -209,7 +272,7 @@ class EventAccumulator:
             agent_roles = self._extract_agent_ids(event)
             routed = False
             for agent_id, role in agent_roles:
-                if agent_id not in _NON_AGENT_IDS:
+                if not _is_non_agent(agent_id):
                     self._get_or_create_buffer(agent_id).append(event)
                     self._adopt_dialogue(event, agent_id, role)
                     routed = True
@@ -228,7 +291,7 @@ class EventAccumulator:
             # through record_player_input from inputtext events).
             if event.event_type == "_speech" and event.parsed_data:
                 speaker = event.parsed_data.get("speaker", "")
-                if speaker and speaker not in _NON_AGENT_IDS and speaker in self._active_npc_ids:
+                if speaker and not _is_non_agent(speaker) and speaker in self._active_npc_ids:
                     speech_text = (event.parsed_data.get("speech") or "").strip()
                     if speech_text:
                         self.record_npc_speech(speaker, speech_text)
@@ -355,7 +418,7 @@ class EventAccumulator:
             companions = ctx.get("companions", [])
 
             # Addressee hears the player directly.
-            if addressee and addressee not in _NON_AGENT_IDS:
+            if addressee and not _is_non_agent(addressee):
                 buf = self._get_or_create_buffer(addressee)
                 entry: dict = {"role": "user", "content": text}
                 if harmonic_state is not None:
@@ -366,7 +429,7 @@ class EventAccumulator:
 
             # Companions in earshot overheard it.
             for comp in companions:
-                if comp and comp not in _NON_AGENT_IDS and comp != addressee:
+                if comp and not _is_non_agent(comp) and comp != addressee:
                     buf = self._get_or_create_buffer(comp)
                     target = addressee or "someone"
                     entry = {"role": "user",
@@ -379,7 +442,7 @@ class EventAccumulator:
         else:
             # No speech context — fallback to all active NPCs (typed input).
             for agent_id in self._active_npc_ids:
-                if agent_id not in _NON_AGENT_IDS:
+                if not _is_non_agent(agent_id):
                     buf = self._get_or_create_buffer(agent_id)
                     entry = {"role": "user", "content": text}
                     if harmonic_state is not None:
@@ -492,10 +555,10 @@ class EventAccumulator:
 
         # Build earshot group: speaker + companions, excluding non-agents
         earshot_group: list[str] = []
-        if speaker and speaker not in _NON_AGENT_IDS:
+        if speaker and not _is_non_agent(speaker):
             earshot_group.append(speaker)
         for comp in companions:
-            if comp and comp not in _NON_AGENT_IDS:
+            if comp and not _is_non_agent(comp):
                 earshot_group.append(comp)
         if not earshot_group:
             return
@@ -512,7 +575,7 @@ class EventAccumulator:
         candidates. Only updates agents that already have buffers to
         avoid creating empty ones from bulk NPC lists.
         """
-        npc_ids = [nid for nid in active_npc_ids if nid not in _NON_AGENT_IDS]
+        npc_ids = [nid for nid in active_npc_ids if not _is_non_agent(nid)]
         if not npc_ids:
             return
         group_mask = self._earshot_index.mask_for_all(npc_ids)
@@ -565,7 +628,7 @@ class EventAccumulator:
 
         # Speech: also propagate to companions in earshot
         if event.event_type == "_speech" and event.parsed_data:
-            companions = event.parsed_data.get("companions", [])
+            companions = [c for c in event.parsed_data.get("companions", []) if not _is_non_agent(c)]
             if companions:
                 self._fact_pool.propagate_earshot(fact.fact_id, companions)
 
@@ -579,3 +642,4 @@ class EventAccumulator:
         self.current_location = "Unknown"
         self._earshot_index = NpcBitIndex()
         self._speech_earshot = None
+        self._speech_earshot_ts = None

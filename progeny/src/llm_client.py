@@ -46,6 +46,9 @@ class LLMConfig:
     port: int = field(default_factory=lambda: _env_int("LLM_PORT", 8080))
     timeout_seconds: float = field(default_factory=lambda: _env_float("LLM_TIMEOUT", 180.0))
     retry_attempts: int = field(default_factory=lambda: _env_int("LLM_RETRIES", 1))
+    # Hard cap on generated tokens per request (0 = no cap). Without it a runaway reply can run to
+    # the context limit, and a reply cut off mid-JSON falls to the plaintext fallback.
+    max_tokens: int = field(default_factory=lambda: _env_int("LLM_MAX_TOKENS", 1024))
 
     @property
     def base_url(self) -> str:
@@ -82,6 +85,7 @@ class GenerateResult:
     generation_ms: float = 0.0
     cache_tokens: int = 0
     token_logprobs: list[dict] | None = None
+    finish_reason: str = ""  # "stop", or "length" when the reply hit max_tokens and was truncated
 
 
 async def generate(
@@ -114,6 +118,8 @@ async def generate(
     }
     if n_keep > 0:
         payload["n_keep"] = n_keep
+    if _config.max_tokens > 0:
+        payload["max_tokens"] = _config.max_tokens
     if profile.supports_json_mode:
         payload["response_format"] = {"type": "json_object"}
 
@@ -147,6 +153,12 @@ async def generate(
                     content = choices[0].get("message", {}).get("content", "")
                     if content:
                         result = _build_result(content, data)
+                        if result.finish_reason == "length":
+                            logger.warning(
+                                "LLM reply hit max_tokens (%d) after %d tokens and was truncated; "
+                                "the JSON is probably incomplete",
+                                _config.max_tokens, result.generated_tokens,
+                            )
                         event_log.log_llm_response(
                             result.content,
                             token_logprobs=result.token_logprobs,
@@ -156,6 +168,7 @@ async def generate(
                                 "generated_tokens": result.generated_tokens,
                                 "generation_ms": result.generation_ms,
                                 "cache_tokens": result.cache_tokens,
+                                "finish_reason": result.finish_reason,
                             },
                             caused_by=req_id,
                         )
@@ -191,6 +204,9 @@ def _build_result(content: str, data: dict) -> GenerateResult:
     # Graceful fallback: None if backend doesn't support logprobs.
     token_logprobs = None
     choices = data.get("choices", [])
+    finish_reason = ""
+    if choices and isinstance(choices[0], dict):
+        finish_reason = str(choices[0].get("finish_reason") or "")
     if choices:
         logprobs_obj = choices[0].get("logprobs")
         if isinstance(logprobs_obj, dict):
@@ -210,6 +226,7 @@ def _build_result(content: str, data: dict) -> GenerateResult:
         generation_ms=timings.get("predicted_ms", 0.0),
         cache_tokens=timings.get("cache_n", 0),
         token_logprobs=token_logprobs,
+        finish_reason=finish_reason,
     )
 
 

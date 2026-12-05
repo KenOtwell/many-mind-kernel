@@ -867,6 +867,7 @@ async def _run_group(
     memory_bundles: dict[str, MemoryBundle] | None = None,
     stable_prefix: str | None = None,
     n_keep: int = 0,
+    addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
 ) -> tuple[list[AgentResponse], GenerateResult | None]:
     """
     Execute the full pipeline for one dispatch group.
@@ -892,6 +893,7 @@ async def _run_group(
         speech_earshot=_accumulator._speech_earshot,
         identities=identities or None,
         stable_prefix=stable_prefix,
+        addressee_id=addressee_id,
     )
 
     try:
@@ -1197,11 +1199,18 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     logger.debug("Tick %s: stable_prefix=%d chars, n_keep=%d",
                  tick_id, len(stable_prefix), _n_keep)
 
+    # Resolve the addressee ONCE against the whole roster, not per dispatch group: a group that
+    # does not contain the addressee would otherwise build its NPCs as "group_addressed" (which
+    # may speak) instead of "bystander".
+    turn_addressee = prompt_formatter.resolve_addressee_id(
+        turn_context.player_input, all_agent_ids, _accumulator._speech_earshot)
+
     # Step 4: Parallel execution — all groups run concurrently
     group_tasks = [
         _run_group(group, turn_context, turn_context.active_npc_ids,
                    emotional_deltas, memory_bundles,
-                   stable_prefix=stable_prefix, n_keep=_n_keep)
+                   stable_prefix=stable_prefix, n_keep=_n_keep,
+                   addressee_id=turn_addressee)
         for group in groups
     ]
     group_results = await asyncio.gather(*group_tasks)

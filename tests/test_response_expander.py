@@ -243,3 +243,56 @@ class TestPlaintextFallback:
         responses = expand_response(raw, ["Lydia"])
         # Should fall back to plaintext since no "responses" key
         assert responses[0].extraction_level == ExtractionLevel.PLAINTEXT
+
+
+class TestModelOutputTolerance:
+    """Shapes seen from Qwen3.6 on the real prompt (2026-12-04): the extractor must keep them."""
+
+    def test_entry_keyed_by_name_is_accepted(self):
+        raw = json.dumps({"responses": [{"name": "Lydia", "utterance": "Aye, I will."}]})
+        out = expand_response(raw, ["Lydia"])
+        assert out[0].agent_id == "Lydia" and out[0].utterance == "Aye, I will."
+        assert out[0].extraction_level == ExtractionLevel.STRICT
+
+    def test_single_unlabeled_entry_is_used_positionally(self):
+        raw = json.dumps({"responses": [{"utterance": "Hello."}]})
+        out = expand_response(raw, ["Lydia"])
+        assert out[0].agent_id == "Lydia" and out[0].utterance == "Hello."
+
+    def test_positional_fallback_only_for_a_single_expected_agent(self):
+        raw = json.dumps({"responses": [{"utterance": "Hello."}]})
+        out = expand_response(raw, ["Lydia", "Belethor"])
+        assert [r.utterance for r in out] == [None, None]
+
+    def test_wrong_name_with_one_entry_is_not_given_to_a_different_npc(self):
+        """A single entry that names someone else is still used for the single expected agent."""
+        raw = json.dumps({"responses": [{"agent_id": "Belethor", "utterance": "Hm."}]})
+        out = expand_response(raw, ["Lydia"])
+        assert out[0].agent_id == "Lydia"
+
+    def test_entries_for_other_npcs_are_ignored(self):
+        """The model answers for every present NPC; only the expected agent's entry is kept."""
+        raw = json.dumps({"responses": [
+            {"agent_id": "Lydia", "utterance": "Mine."},
+            {"agent_id": "Belethor", "utterance": "Not mine."},
+            {"agent_id": "Ysolda", "utterance": "Also not mine."},
+        ]})
+        out = expand_response(raw, ["Belethor"])
+        assert len(out) == 1 and out[0].agent_id == "Belethor" and out[0].utterance == "Not mine."
+
+    def test_bare_string_actions_become_commands(self):
+        raw = json.dumps({"responses": [{"agent_id": "Lydia", "utterance": "On it.",
+                                         "actions": ["MoveTo", "ComeCloser", "NotARealCommand"]}]})
+        out = expand_response(raw, ["Lydia"])
+        assert [a.command for a in out[0].actions] == ["MoveTo", "ComeCloser"]
+
+    def test_bare_string_memories_are_kept(self):
+        raw = json.dumps({"responses": [{"agent_id": "Lydia", "utterance": "Understood.",
+                                         "new_memories": ["Player gave me a protective order.", "  "]}]})
+        out = expand_response(raw, ["Lydia"])
+        assert [m.text for m in out[0].new_memories] == ["Player gave me a protective order."]
+
+    def test_bare_string_acts_become_effector_acts(self):
+        raw = json.dumps({"responses": [{"agent_id": "Lydia", "acts": ["Follow", "NotAnAct"]}]})
+        out = expand_response(raw, ["Lydia"])
+        assert [a.name for a in out[0].acts] == ["Follow"]

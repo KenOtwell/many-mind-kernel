@@ -154,6 +154,26 @@ class TestTurnTrigger:
         assert data["model_used"] == "none"
 
 
+class TestAddresseeAcrossGroups:
+    @pytest.mark.asyncio
+    async def test_npc_outside_the_addressees_group_is_a_bystander(self):
+        """Two Tier 0 NPCs run as two dispatch groups; only the NPC named by the player is the addressee."""
+        pkg = make_turn_package("Lydia, watch my back", active_npc_ids=["Lydia", "Belethor"])
+        roles: dict[str, str] = {}
+
+        async def capture_generate(messages, **kwargs):
+            agent = prompt_payload(messages)["agents"][0]
+            roles[agent["agent_id"]] = agent["speaking_role"]
+            return GenerateResult(content=_mock_llm_response([agent["agent_id"]]))
+
+        with patch("progeny.src.llm_client.generate", side_effect=capture_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post("/ingest", content=pkg.model_dump_json(),
+                                  headers={"Content-Type": "application/json"})
+        assert roles == {"Lydia": "addressee", "Belethor": "bystander"}
+
+
 class TestPromptPassedToLLM:
     @pytest.mark.asyncio
     async def test_prompt_contains_player_input(self):

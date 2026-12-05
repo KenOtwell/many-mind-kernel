@@ -123,12 +123,25 @@ perspective — don't echo what another NPC would likely say. Contribute your \
 unique viewpoint, knowledge, or reaction. If you have nothing distinct to add, \
 brief acknowledgment or just actor_value_deltas is fine.
 
-RESPONSE FORMAT: Return a JSON object with a "responses" array. One entry per \
-agent listed, in order. Scale detail to tier:
+RESPONSE FORMAT: Return one JSON object {{"responses": [...]}} with exactly one entry per \
+element of agents[], in order, each identified by that element's agent_id. present_npcs \
+and group_display only describe who is in the scene; they are context, not additional \
+agents. Never write an entry for anyone who is not in agents[]. Write the JSON minified on \
+a single line: no newlines, no indentation. Scale detail to tier:
   Tier 0: utterance + actor_value_deltas + actions + updated_harmonics + new_memories
   Tier 1: utterance + actor_value_deltas + actions
   Tier 2: actor_value_deltas + brief utterance if warranted
   Tier 3: actor_value_deltas only (nudge dials, confirm or adjust)
+Field shapes (use exactly these):
+  "agent_id": the agent's agent_id, copied exactly.
+  "utterance": a string; leave it out when the agent does not speak.
+  "actor_value_deltas": {{"Mood":3,"Confidence":2}} — integers: the NEW setting of each dial \
+you change, using the numeric codes above. Leave out dials you do not change. No fractions.
+  "actions": [{{"command":"MoveTo","target":"Whiterun"}}] — a command from ACTIONS above, \
+with an optional "target" and "item".
+  "updated_harmonics": {{"base_vector":[...]}} — Tier 0 only; exactly {EMOTIONAL_DIM} numbers \
+with two decimals, in the axis order above. Give base_vector only; do not repeat buffers.
+  "new_memories": [{{"text":"one short sentence"}}]
 
 Each agent's ticks_since_last_action tells you how long since you last attended \
 them. Calibrate accordingly.
@@ -192,6 +205,32 @@ INSTRUCTION_PROMPT = (
 # ---------------------------------------------------------------------------
 # Addressee detection — who is the player talking to?
 # ---------------------------------------------------------------------------
+
+# Sentinel for "the caller did not resolve the addressee": build_prompt then resolves it from the
+# roster it was given (the old per-group behaviour). None means "resolved: nobody in particular".
+ADDRESSEE_UNRESOLVED: Any = object()
+
+
+def resolve_addressee_id(
+    player_input: str,
+    roster_ids: list[str],
+    speech_earshot: dict | None = None,
+) -> str | None:
+    """Who is the player talking to, resolved against ALL the agent ids in the turn.
+
+    Resolve once per turn against the whole active roster and hand the result to every dispatch
+    group; resolving per group makes every NPC outside the addressee's group look "group_addressed".
+    """
+    return _resolve_addressee(player_input, [_Named(i) for i in roster_ids], speech_earshot)
+
+
+class _Named:
+    """Minimal roster entry: _resolve_addressee only needs an agent_id."""
+    __slots__ = ("agent_id",)
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+
 
 def _resolve_addressee(
     player_input: str,
@@ -277,6 +316,7 @@ def build_prompt(
     identities: dict[str, Any] | None = None,
     stable_prefix: str | None = None,
     split_stable: bool | None = None,
+    addressee_id: Any = ADDRESSEE_UNRESOLVED,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
 
@@ -289,6 +329,10 @@ def build_prompt(
       False -> [system, user(everything + instruction)]
       None  -> split unless the active model profile needs strict role
                alternation (settings.model.strict_alternation).
+
+    addressee_id: the turn's addressee, resolved once against the whole active roster with
+    resolve_addressee_id() (None = nobody in particular). Left unresolved, it is resolved from
+    this group's own roster, which mislabels every NPC outside the addressee's group.
     """
     if split_stable is None:
         split_stable = not settings.model.strict_alternation
@@ -302,7 +346,7 @@ def build_prompt(
         data_payload = _build_data_payload(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
-            skip_stable=True,
+            skip_stable=True, addressee_id=addressee_id,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
         return [
@@ -314,7 +358,7 @@ def build_prompt(
     data_payload = _build_data_payload(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
-        skip_stable=(stable_prefix is not None),
+        skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
     )
 
     if stable_prefix:
@@ -371,6 +415,7 @@ def _build_data_payload(
     speech_earshot: dict | None = None,
     identities: dict[str, Any] | None = None,
     skip_stable: bool = False,
+    addressee_id: Any = ADDRESSEE_UNRESOLVED,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -383,7 +428,8 @@ def _build_data_payload(
     present_ids = all_active_npc_ids if all_active_npc_ids is not None else roster_ids
 
     urg = _urgency(emotional_deltas)
-    addressee_id = _resolve_addressee(ctx.player_input, roster, speech_earshot)
+    if addressee_id is ADDRESSEE_UNRESOLVED:
+        addressee_id = _resolve_addressee(ctx.player_input, roster, speech_earshot)
 
     # --- Layer 1: Group context ---
     # 1a (stable) is skipped when pre-serialized as shared prefix.

@@ -746,3 +746,84 @@ class TestGroupDisplay:
         # group_display should be empty or absent
         display = data["group_context"].get("group_display", [])
         assert display == []
+
+
+class TestResponseFormatContract:
+    """The prompt's RESPONSE FORMAT block and the extractor must agree (2026-12-04 finding: the prompt
+    named the fields but not their shapes, so the model's actions, dials and memories were all dropped)."""
+
+    def test_wording_covers_agents_only_minified_and_base_vector_only(self):
+        s = SYSTEM_PROMPT_BASE
+        assert "exactly one entry per element of agents[]" in s
+        assert "Never write an entry for anyone who is not in agents[]" in s
+        assert "minified" in s and "single line" in s
+        assert f"exactly {EMOTIONAL_DIM} numbers" in s and "base_vector only" in s
+
+    def test_documented_shapes_survive_the_extractor(self):
+        """Build a reply exactly as the prompt describes and check every field is kept."""
+        from progeny.src.response_expander import expand_response
+        reply = json.dumps({"responses": [{
+            "agent_id": "Lydia",
+            "utterance": "Aye, I will.",
+            "actor_value_deltas": {"Mood": 3, "Confidence": 2},
+            "actions": [{"command": "MoveTo", "target": "Whiterun"}],
+            "updated_harmonics": {"base_vector": [0.1] * EMOTIONAL_DIM},
+            "new_memories": [{"text": "The player asked me to guard them."}],
+        }]}, separators=(",", ":"))
+        out = expand_response(reply, ["Lydia"])[0]
+        assert out.utterance == "Aye, I will."
+        assert out.actor_value_deltas.Mood == 3 and out.actor_value_deltas.Confidence == 2
+        assert [a.command for a in out.actions] == ["MoveTo"] and out.actions[0].target == "Whiterun"
+        assert out.updated_harmonics is not None and len(out.updated_harmonics.base_vector) == EMOTIONAL_DIM
+        assert [m.text for m in out.new_memories] == ["The player asked me to guard them."]
+
+    def test_every_dial_and_command_the_prompt_lists_is_valid(self):
+        from shared.constants import ACTOR_VALUE_RANGES, COMMAND_VOCABULARY
+        for dial in ACTOR_VALUE_RANGES:
+            assert dial in SYSTEM_PROMPT_BASE
+        for line in SYSTEM_PROMPT_BASE.splitlines():
+            if line.strip().startswith(("Combat:", "Movement:", "Items:", "Intelligence:", "Social:")):
+                for cmd in line.split(":", 1)[1].replace(",", " ").split():
+                    assert cmd in COMMAND_VOCABULARY, f"prompt offers {cmd}, which the extractor would strip"
+
+
+class TestRosterWideAddressee:
+    """The addressee is resolved once per turn, not per dispatch group (defect 10)."""
+
+    def _role(self, messages) -> str:
+        return prompt_payload(messages)["agents"][0]["speaking_role"]
+
+    def test_resolve_against_the_whole_roster(self):
+        from progeny.src.prompt_formatter import resolve_addressee_id
+        ids = ["Lydia", "Belethor", "Ysolda"]
+        assert resolve_addressee_id("Lydia, watch my back", ids) == "Lydia"
+        assert resolve_addressee_id("Is that sword for sale, Belethor?", ids) == "Belethor"
+        assert resolve_addressee_id("Does anyone know the way?", ids) is None
+
+    def test_other_group_builds_a_bystander_when_the_addressee_is_passed(self):
+        ctx = _make_context("Lydia, watch my back", active_npc_ids=["Lydia", "Belethor"])
+        ids = ["Lydia", "Belethor"]
+        lydia = build_prompt(ctx, _make_roster(["Lydia"]), all_active_npc_ids=ids, addressee_id="Lydia")
+        belethor = build_prompt(ctx, _make_roster(["Belethor"]), all_active_npc_ids=ids, addressee_id="Lydia")
+        assert self._role(lydia) == "addressee"
+        assert self._role(belethor) == "bystander"
+
+    def test_without_it_a_single_npc_group_mislabels_the_others(self):
+        """The old per-group behaviour, kept as the default: documents why the turn-level value exists."""
+        ctx = _make_context("Lydia, watch my back", active_npc_ids=["Lydia", "Belethor"])
+        ids = ["Lydia", "Belethor"]
+        belethor = build_prompt(ctx, _make_roster(["Belethor"]), all_active_npc_ids=ids)
+        assert self._role(belethor) == "group_addressed"
+
+    def test_none_means_group_addressed_for_everyone(self):
+        ctx = _make_context("Does anyone know the way?", active_npc_ids=["Lydia", "Belethor"])
+        for who in ("Lydia", "Belethor"):
+            m = build_prompt(ctx, _make_roster([who]), all_active_npc_ids=["Lydia", "Belethor"],
+                             addressee_id=None)
+            assert self._role(m) == "group_addressed"
+
+    def test_merged_layout_honours_it_too(self):
+        ctx = _make_context("Lydia, watch my back", active_npc_ids=["Lydia", "Belethor"])
+        m = build_prompt(ctx, _make_roster(["Belethor"]), all_active_npc_ids=["Lydia", "Belethor"],
+                         addressee_id="Lydia", split_stable=False)
+        assert self._role(m) == "bystander"
