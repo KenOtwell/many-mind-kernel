@@ -791,3 +791,43 @@ class TestPlaceholderBlock:
         from progeny.src.event_accumulator import _inferior_speech_duplicates
         a, b = _player_speech("Deem-Ja", 3.0), _player_speech("Deem-Ja", 3.0)
         assert _inferior_speech_duplicates([a, b]) == {id(b)}
+
+
+class TestAddressingContextPerTurn:
+    """The context that names the addressee belongs to the turn it arrived with (defect 15)."""
+
+    def _ids(self):
+        return ["Mikael", "Hulda"]
+
+    def test_the_players_speech_this_turn_is_the_addressing_context(self):
+        acc = EventAccumulator()
+        ctx = acc.ingest(TickPackage(events=[_player_speech("Mikael", 3.0), make_inputtext_event("ok")],
+                                     active_npc_ids=self._ids()))
+        assert ctx.addressing_context is not None and ctx.addressing_context["listener"] == "Mikael"
+
+    def test_a_typed_line_does_not_inherit_an_old_listener(self):
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[_player_speech("Mikael", 3.0, game_ts=200.0), make_inputtext_event("hi")],
+                               active_npc_ids=self._ids()))
+        later = acc.ingest(TickPackage(events=[make_inputtext_event("ok")], active_npc_ids=self._ids()))
+        assert later.addressing_context is None
+
+    def test_speech_in_an_earlier_tick_still_counts_until_the_turn_is_flushed(self):
+        """The _speech can arrive a tick before the input; it is still this turn's."""
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[_player_speech("Mikael", 3.0)], active_npc_ids=self._ids()))
+        ctx = acc.ingest(TickPackage(events=[make_inputtext_event("ok")], active_npc_ids=self._ids()))
+        assert ctx.addressing_context["listener"] == "Mikael"
+
+    def test_an_npc_line_remains_the_context_for_the_reply_that_follows(self):
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[_speech_event("Hulda", "Mead or ale?")], active_npc_ids=self._ids()))
+        ctx = acc.ingest(TickPackage(events=[make_inputtext_event("ale")], active_npc_ids=self._ids()))
+        assert ctx.addressing_context is not None and ctx.addressing_context["speaker"] == "Hulda"
+
+    def test_the_placeholder_mate_does_not_win(self):
+        acc = EventAccumulator()
+        ctx = acc.ingest(TickPackage(
+            events=[_player_speech("Mikael", 3.0), _player_speech(PLACEHOLDER, None), make_inputtext_event("ok")],
+            active_npc_ids=self._ids()))
+        assert ctx.addressing_context["listener"] == "Mikael"

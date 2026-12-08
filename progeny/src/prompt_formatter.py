@@ -247,8 +247,11 @@ def _resolve_addressee(
 
     Resolution order:
       1. Name match in player input (fuzzy: case-insensitive substring)
-      2. Last NPC who spoke to the player (from _speech earshot context)
-      3. None → group-addressed (no specific target identified)
+      2. The listener the game reported for the player's own utterance (the NPC the player is
+         facing), so a bare follow-up like "ok" stays with whoever was spoken to. Only when the
+         _speech speaker is not an agent, i.e. it really is the player talking.
+      3. Last NPC who spoke to the player (an NPC speaker in the _speech earshot context)
+      4. None → group-addressed (no specific target identified)
 
     Returns the agent_id of the addressee, or None if the player is
     addressing the group (triggers group_addressed role for all NPCs).
@@ -268,13 +271,17 @@ def _resolve_addressee(
         if name_lower in input_lower or first_name in input_lower:
             return agent_id
 
-    # 2. Last speaker to the player (from _speech earshot)
     if speech_earshot is not None:
-        last_speaker = speech_earshot.get("speaker", "")
-        if last_speaker and last_speaker in roster_ids:
-            return last_speaker
+        speaker = speech_earshot.get("speaker", "")
+        listener = speech_earshot.get("listener", "")
+        # 2. The player spoke (the speaker is not an agent) to an NPC the game says it faced.
+        if speaker not in roster_ids and listener and listener in roster_ids:
+            return listener
+        # 3. Last speaker to the player (from _speech earshot)
+        if speaker and speaker in roster_ids:
+            return speaker
 
-    # 3. No specific target → group-addressed
+    # 4. No specific target → group-addressed
     return None
 
 

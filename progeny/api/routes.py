@@ -1224,7 +1224,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # does not contain the addressee would otherwise build its NPCs as "group_addressed" (which
     # may speak) instead of "bystander".
     turn_addressee = prompt_formatter.resolve_addressee_id(
-        turn_context.player_input, all_agent_ids, _accumulator._speech_earshot)
+        turn_context.player_input, all_agent_ids, turn_context.addressing_context)
 
     # Step 4: Parallel execution — all groups run concurrently
     group_tasks = [

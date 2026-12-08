@@ -827,3 +827,33 @@ class TestRosterWideAddressee:
         m = build_prompt(ctx, _make_roster(["Belethor"]), all_active_npc_ids=["Lydia", "Belethor"],
                          addressee_id="Lydia", split_stable=False)
         assert self._role(m) == "bystander"
+
+
+class TestListenerAddressee:
+    """Defect 15: a bare follow-up ("ok") stays with the NPC the game says the player is facing."""
+
+    IDS = ["Hulda", "Mikael", "Saadia"]
+
+    def _resolve(self, text, earshot):
+        from progeny.src.prompt_formatter import resolve_addressee_id
+        return resolve_addressee_id(text, self.IDS, earshot)
+
+    def test_listener_of_the_players_own_utterance_is_the_addressee(self):
+        assert self._resolve("ok", {"speaker": "Ken", "listener": "Mikael"}) == "Mikael"
+
+    def test_an_explicit_name_still_wins(self):
+        assert self._resolve("Hulda, ok", {"speaker": "Ken", "listener": "Mikael"}) == "Hulda"
+
+    def test_unusable_listeners_leave_the_group_addressed(self):
+        for listener in ("#HERIKA_NPC1#", "Player", "Stranger", ""):
+            assert self._resolve("ok", {"speaker": "Ken", "listener": listener}) is None, listener
+
+    def test_no_context_means_nobody_in_particular(self):
+        assert self._resolve("ok", None) is None
+
+    def test_an_npc_speaker_is_still_the_last_to_speak_to_the_player(self):
+        assert self._resolve("ok", {"speaker": "Hulda", "listener": "Player"}) == "Hulda"
+
+    def test_npc_to_npc_speech_does_not_hand_the_floor_to_the_listener(self):
+        """Hulda talking to Mikael is not the player talking to Mikael."""
+        assert self._resolve("ok", {"speaker": "Hulda", "listener": "Mikael"}) == "Hulda"

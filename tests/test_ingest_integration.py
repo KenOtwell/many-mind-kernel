@@ -174,6 +174,33 @@ class TestAddresseeAcrossGroups:
         assert roles == {"Lydia": "addressee", "Belethor": "bystander"}
 
 
+class TestFollowUpKeepsItsAddressee:
+    @pytest.mark.asyncio
+    async def test_ok_after_facing_an_npc_goes_to_that_npc(self):
+        """The player says "ok" to the NPC they are facing; the game reports it as the _speech listener."""
+        from shared.schemas import TickPackage, TypedEvent
+        from tests.fixtures.factories import make_inputtext_event
+        speech = TypedEvent(
+            event_type="_speech", local_ts="2026-12-08T12:00:00", game_ts=54321.0, raw_data="ok",
+            parsed_data={"speaker": "Ken", "listener": "Belethor", "speech": "ok", "location": "Whiterun",
+                         "companions": ["Lydia"], "distance": 2.0})
+        pkg = TickPackage(events=[speech, make_inputtext_event("ok", 54321.0)],
+                          active_npc_ids=["Lydia", "Belethor"], tick_interval_ms=2000)
+        roles: dict[str, str] = {}
+
+        async def capture_generate(messages, **kwargs):
+            agent = prompt_payload(messages)["agents"][0]
+            roles[agent["agent_id"]] = agent["speaking_role"]
+            return GenerateResult(content=_mock_llm_response([agent["agent_id"]]))
+
+        with patch("progeny.src.llm_client.generate", side_effect=capture_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post("/ingest", content=pkg.model_dump_json(),
+                                  headers={"Content-Type": "application/json"})
+        assert roles == {"Lydia": "bystander", "Belethor": "addressee"}
+
+
 class TestPromptPassedToLLM:
     @pytest.mark.asyncio
     async def test_prompt_contains_player_input(self):

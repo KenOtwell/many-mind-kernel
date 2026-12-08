@@ -153,6 +153,9 @@ class TurnContext:
     session_events: list[TypedEvent]
     group_memory: TieredMemory = field(default_factory=TieredMemory)
     presence_changes: PresenceChanges = field(default_factory=PresenceChanges)
+    # The _speech context that says who the player is addressing for THIS turn (see
+    # EventAccumulator._addressing_context); None when there is none.
+    addressing_context: dict | None = None
 
 
 class EventAccumulator:
@@ -184,6 +187,8 @@ class EventAccumulator:
         self._speech_earshot: Optional[dict] = None
         # game_ts of the event that set _speech_earshot (the pair shares one game_ts)
         self._speech_earshot_ts: Optional[float] = None
+        # True once the player's own _speech has arrived since the last turn was flushed
+        self._player_speech_since_turn = False
         # ATMS fact pool — bitvector-tagged world knowledge
         self._fact_pool = fact_pool
         # Group-level shared timeline — the canonical record of "what happened"
@@ -253,6 +258,8 @@ class EventAccumulator:
                 if not keep_prior:
                     self._speech_earshot = event.parsed_data
                     self._speech_earshot_ts = event.game_ts
+                if event.parsed_data.get("speaker", "") not in self._active_npc_ids:
+                    self._player_speech_since_turn = True  # the player talked (not an NPC line)
 
             # Session lifecycle
             if event_type in SESSION_TYPES:
@@ -304,6 +311,21 @@ class EventAccumulator:
             return self.flush_turn()
         return None
 
+    def _addressing_context(self) -> dict | None:
+        """The _speech context to resolve this turn's addressee from, or None.
+
+        A context from the player's own speech counts only if it arrived since the previous turn;
+        otherwise a typed line would inherit the listener of an utterance from several turns ago.
+        A context whose speaker is an NPC (canned dialogue) is kept: "the last NPC who spoke to the
+        player" stays meaningful for a reply that follows it.
+        """
+        ctx = self._speech_earshot
+        if ctx is None:
+            return None
+        if self._player_speech_since_turn:
+            return ctx
+        return ctx if ctx.get("speaker", "") in self._active_npc_ids else None
+
     def flush_turn(self) -> TurnContext:
         """
         Flush accumulated state and return a TurnContext for prompt building.
@@ -321,6 +343,8 @@ class EventAccumulator:
             snap.dialogue_history = buf.dialogue_history  # Shared ref is OK — persists
             snapshot_buffers[agent_id] = snap
 
+        addressing_context = self._addressing_context()
+        self._player_speech_since_turn = False
         context = TurnContext(
             player_input=player_input,
             agent_buffers=snapshot_buffers,
@@ -332,6 +356,7 @@ class EventAccumulator:
                 entered=self._presence_entered,
                 exited=self._presence_exited,
             ),
+            addressing_context=addressing_context,
         )
         # Clear tick-level buffers; agent buffers persist structure but clear events
         for buf in self._agent_buffers.values():
@@ -643,3 +668,4 @@ class EventAccumulator:
         self._earshot_index = NpcBitIndex()
         self._speech_earshot = None
         self._speech_earshot_ts = None
+        self._player_speech_since_turn = False
