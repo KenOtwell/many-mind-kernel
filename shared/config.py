@@ -201,6 +201,19 @@ MODEL_PROFILES: dict[str, dict] = {
         "supports_json_mode": True,
         "name": "ornith-35b-moe",
     },
+    # Qwen3.6-35B-A3B (Unsloth UD-Q6_K), the Progeny box default. Hybrid Gated-DeltaNet MoE, ChatML
+    # template: tolerates consecutive user messages, so prompts use the split stable-layer layout.
+    # Thinking must be OFF (4-6x the tokens otherwise): launch-progeny.sh passes
+    # --chat-template-kwargs '{"enable_thinking":false}' to llama-server; llm_client does not send it.
+    # Sampling follows the bake-off (temperature 0.6, top_p 0.95, no repeat penalty).
+    "qwen36-35b-a3b": {
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "repeat_penalty": 1.0,
+        "strict_alternation": False,
+        "supports_json_mode": True,
+        "name": "qwen36-35b-a3b",
+    },
 }
 
 

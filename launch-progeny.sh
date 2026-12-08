@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch the MMK Progeny stack: llama-server (Mistral) + Progeny FastAPI service
+# Launch the MMK Progeny stack: llama-server (Qwen3.6-35B-A3B) + Progeny FastAPI service
 #
 # Usage:  ./launch-progeny.sh [QDRANT_HOST]
 #
@@ -9,12 +9,13 @@
 # Defaults:
 #   Qdrant:  Falcon.kenos.one:6433 (router DNS name for the Gaming PC / StealthVI;
 #            the dedicated Qdrant 1.20.1, API key required)
-#   LLM:     Mistral Nemo 12B Q8 on llama-server :8080
+#   LLM:     Qwen3.6-35B-A3B UD-Q6_K (hybrid MoE, thinking off) on llama-server :8080, 4 slots
 #   Progeny: FastAPI on :8001
 #   Python:  ~/mmk-venv (this checkout, installed editable)
 #
 # Paths default to the Progeny box layout and can be overridden in .env:
-#   MMK_PYTHON, MMK_LLM_MODEL, MMK_LLAMA_SERVER, MMK_LOG_DIR
+#   MMK_PYTHON, MMK_LLM_MODEL, MMK_LLAMA_SERVER, MMK_LOG_DIR,
+#   MMK_LLM_PROFILE, MMK_LLM_ARGS, MMK_LLM_TEMPLATE_KWARGS (see below), MMK_DRY_RUN=1 (print and exit)
 
 set -euo pipefail
 
@@ -34,8 +35,10 @@ else
     echo "WARNING: no Qdrant API key file at $QDRANT_KEY_FILE - connecting without auth"
     QDRANT_API_KEY=""
 fi
-LLAMA_SERVER="${MMK_LLAMA_SERVER:-$HOME/llama.cpp/build/bin/llama-server}"
-MODEL="${MMK_LLM_MODEL:-$HOME/models/gguf/mistral-nemo-12b-instruct-q8.gguf}"
+# The Vulkan build used for the Qwen3.6 measurements (llama.cpp 59b7165). The older ~/llama.cpp build
+# predates this model and the --load-mode flag.
+LLAMA_SERVER="${MMK_LLAMA_SERVER:-$HOME/llama.cpp-latest/build/bin/llama-server}"
+MODEL="${MMK_LLM_MODEL:-$HOME/models/gguf/Qwen3.6-35B-A3B-UD-Q6_K.gguf}"
 VENV="${MMK_PYTHON:-$HOME/mmk-venv/bin/python}"
 PROJECT="$SCRIPT_DIR"   # the checkout this script lives in
 LOG_DIR="${MMK_LOG_DIR:-$HOME/logs}"
@@ -45,6 +48,27 @@ for f in "$LLAMA_SERVER" "$MODEL" "$VENV"; do
     [ -e "$f" ] || { echo "Missing: $f (override in .env: MMK_LLAMA_SERVER / MMK_LLM_MODEL / MMK_PYTHON)" >&2; exit 1; }
 done
 
+# --- LLM profile and llama-server arguments -------------------------------------------------
+# The profile (shared/config.py MODEL_PROFILES) sets sampling and whether prompts may use two user
+# messages. To serve Mistral Nemo instead: MMK_LLM_PROFILE=mistral-nemo, MMK_LLM_MODEL=<its gguf>,
+# MMK_LLM_ARGS="-ngl 99 -c 8192 --no-mmap" and MMK_LLM_TEMPLATE_KWARGS="" in .env.
+LLM_PROFILE_NAME="${MMK_LLM_PROFILE:-qwen36-35b-a3b}"
+# Defaults for Qwen3.6: full offload, flash attention, weights read straight into memory, four slots
+# sharing one 32k KV pool (about 4k tokens of prompt plus a reply per NPC), the model's own chat template.
+DEFAULT_LLM_ARGS="-ngl 99 -fa on --load-mode none -np 4 -kvu -c 32768 -b 2048 -ub 512 --jinja"
+read -r -a LLM_ARGS <<< "${MMK_LLM_ARGS:-$DEFAULT_LLM_ARGS}"
+# Thinking OFF: with it on, Qwen3.6 spends 4-6x the tokens. llm_client does not send this per request.
+LLM_TEMPLATE_KWARGS='{"enable_thinking":false}'
+if [ -n "${MMK_LLM_TEMPLATE_KWARGS+x}" ]; then LLM_TEMPLATE_KWARGS="$MMK_LLM_TEMPLATE_KWARGS"; fi
+TEMPLATE_ARGS=()
+if [ -n "$LLM_TEMPLATE_KWARGS" ]; then TEMPLATE_ARGS=(--chat-template-kwargs "$LLM_TEMPLATE_KWARGS"); fi
+
+if [ "${MMK_DRY_RUN:-0}" = "1" ]; then
+    echo "[dry run] $LLAMA_SERVER -m $MODEL --host 0.0.0.0 --port 8080 ${LLM_ARGS[*]} ${TEMPLATE_ARGS[*]}"
+    echo "[dry run] LLM_PROFILE=$LLM_PROFILE_NAME LLM_HOST=127.0.0.1 LLM_PORT=8080 $VENV -m uvicorn progeny.api.server:app --port 8001 (in $PROJECT)"
+    exit 0
+fi
+
 # Ensure log directory exists
 mkdir -p "$LOG_DIR"
 LLAMA_LOG="$LOG_DIR/llama-server.log"
@@ -52,7 +76,7 @@ PROGENY_LOG="$LOG_DIR/progeny.log"
 
 echo "=== MMK Progeny Stack ==="
 echo "  Qdrant:  $QDRANT_HOST:$QDRANT_PORT"
-echo "  LLM:     Mistral Nemo 12B → :8080"
+echo "  LLM:     $(basename "$MODEL") (profile $LLM_PROFILE_NAME) → :8080"
 echo "  Progeny: FastAPI → :8001"
 echo ""
 
@@ -72,16 +96,15 @@ echo "[1/2] Starting llama-server... (log: $LLAMA_LOG)"
     -m "$MODEL" \
     --host 0.0.0.0 \
     --port 8080 \
-    -ngl 99 \
-    -c 8192 \
-    --no-mmap \
+    "${LLM_ARGS[@]}" \
+    "${TEMPLATE_ARGS[@]}" \
     >> "$LLAMA_LOG" 2>&1 &
 LLAMA_PID=$!
 echo "  llama-server PID: $LLAMA_PID"
 
 # Wait for llama-server to be ready
 echo "  Waiting for LLM to load..."
-for i in $(seq 1 60); do
+for i in $(seq 1 120); do   # a cold 27 GB load can take a few minutes
     if curl -s http://127.0.0.1:8080/health > /dev/null 2>&1; then
         echo "  LLM ready."
         break
@@ -95,7 +118,7 @@ cd "$PROJECT"
 QDRANT_HOST="$QDRANT_HOST" \
 QDRANT_REST_PORT="$QDRANT_PORT" \
 QDRANT_API_KEY="$QDRANT_API_KEY" \
-LLM_PROFILE=mistral-nemo \
+LLM_PROFILE="$LLM_PROFILE_NAME" \
 LLM_HOST=127.0.0.1 \
 LLM_PORT=8080 \
 "$VENV" -m uvicorn progeny.api.server:app \
