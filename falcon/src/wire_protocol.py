@@ -7,8 +7,9 @@ Format outbound: AgentResponse → NPCName|DialogueType|Text\r\n
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from shared.constants import (
     FALCON_LOCAL_TYPES, SESSION_TYPES,
@@ -98,15 +99,101 @@ def format_dialogue(npc_name: str, text: str) -> WireResponse:
     return WireResponse(npc_name=npc_name, response_type="dialogue", content=text)
 
 
+# Characters that would break wire framing if they appeared inside a command
+# parameter: '|' separates the NPC/type/content fields, '@' separates parameters,
+# CR/LF end the line. Parameters come from LLM output, so strip them rather than
+# let a parameter forge a second wire line.
+_PARAM_UNSAFE = re.compile(r"[|@\r\n]+")
+
+
+def _clean_param(value: Any) -> str:
+    """Render one command parameter safely for the wire."""
+    return _PARAM_UNSAFE.sub(" ", str(value)).strip()
+
+
 def format_action(npc_name: str, command: str,
-                   target: str = "", item: str = "") -> WireResponse:
-    """Format an action command line for SKSE."""
-    # Build ActionName@Params string
-    params_parts = [p for p in (target, item) if p]
+                   target: str = "", item: str = "",
+                   extra: tuple[str, ...] = ()) -> WireResponse:
+    """Format an action command line for SKSE.
+
+    Parameters are joined with '@' after target and item: Command@target@item@extra...
+    Empty parameters are skipped; unsafe wire characters are stripped from each.
+    """
+    params_parts = [c for c in (_clean_param(p) for p in (target, item, *extra)) if c]
     params = WIRE_ACTION_PARAM_SEPARATOR.join(params_parts)
     action_str = f"{command}{WIRE_ACTION_PARAM_SEPARATOR}{params}" if params else command
 
     return WireResponse(npc_name=npc_name, response_type="command", content=action_str)
+
+
+def _act_params(arguments: dict) -> tuple[str, str, tuple[str, ...]]:
+    """Split an Act's arguments into (target, item, extra) wire parameters.
+
+    `target` and `item` come first, matching the legacy ActionCommand layout;
+    any other scalar arguments follow in the order the LLM wrote them. Nested
+    values (dicts/lists) and None carry no wire representation and are skipped.
+    """
+    def scalar(value: Any) -> str:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (str, int, float)):
+            return str(value)
+        return ""
+
+    target = scalar(arguments.get("target"))
+    item = scalar(arguments.get("item"))
+    extra = tuple(
+        s for k, v in arguments.items()
+        if k not in ("target", "item") and (s := scalar(v))
+    )
+    return target, item, extra
+
+
+def _effector_lines(
+    agent_id: str,
+    actions: list[dict],
+    acts: Optional[list[dict]],
+) -> list[WireResponse]:
+    """Wire lines for an agent's effectors, from `acts` (primary) and legacy `actions`.
+
+    Acts run in ascending `group` order (stable within a group). The wire is an
+    ordered list of lines the engine works through one at a time, so a group's
+    parallelism can't be expressed here; the groups are flattened in order.
+    Perceptual and cognitive acts have no engine counterpart and are not sent.
+    Legacy `actions` are appended only if they aren't already covered by an act
+    with the same command and parameters, so an LLM that emits both doesn't
+    cause a command to fire twice. Unknown commands are dropped with a warning.
+    """
+    lines: list[WireResponse] = []
+    seen: set[str] = set()
+
+    def emit(cmd: str, target: str, item: str, extra: tuple[str, ...]) -> None:
+        if cmd not in COMMAND_VOCABULARY:
+            logger.warning("Dropping unknown command '%s' for %s", cmd, agent_id)
+            return
+        line = format_action(agent_id, cmd, target=target, item=item, extra=extra)
+        if line.content in seen:
+            return
+        seen.add(line.content)
+        lines.append(line)
+
+    effectors = [
+        a for a in (acts or [])
+        if isinstance(a, dict) and a.get("category", "effector") == "effector"
+    ]
+    for act in sorted(effectors, key=lambda a: a.get("group", 0) or 0):
+        arguments = act.get("arguments")
+        target, item, extra = _act_params(arguments if isinstance(arguments, dict) else {})
+        emit(act.get("name", ""), target, item, extra)
+
+    for action in actions:
+        emit(
+            action.get("command", ""),
+            action.get("target", "") or "",
+            action.get("item", "") or "",
+            (),
+        )
+    return lines
 
 
 def format_agent_responses(
@@ -114,31 +201,23 @@ def format_agent_responses(
     utterance: Optional[str],
     actions: list[dict],
     actor_value_deltas: Optional[dict] = None,
+    acts: Optional[list[dict]] = None,
 ) -> list[WireResponse]:
     """
     Convert one agent's response into CHIM wire lines.
 
-    Order: dialogue, then explicit actions, then actor value deltas.
-    Actor value deltas are emitted as SetBehavior commands:
+    Order: dialogue, then effectors (acts, then legacy actions), then actor
+    value deltas. Actor value deltas are emitted as SetBehavior commands:
         NPCName|command|SetBehavior@Aggression@2
     These are handled in-game by MMKSetBehavior.psc via CHIM_CommandReceived.
-    Unknown commands are silently dropped.
+    Unknown commands are dropped (logged as warnings).
     """
     lines: list[WireResponse] = []
 
     if utterance:
         lines.append(format_dialogue(agent_id, utterance))
 
-    for action in actions:
-        cmd = action.get("command", "")
-        if cmd not in COMMAND_VOCABULARY:
-            logger.warning("Dropping unknown command '%s' for %s", cmd, agent_id)
-            continue
-        lines.append(format_action(
-            agent_id, cmd,
-            target=action.get("target", "") or "",
-            item=action.get("item", "") or "",
-        ))
+    lines.extend(_effector_lines(agent_id, actions, acts))
 
     # Actor value deltas — emit as SetBehavior@ValueName@NewValue
     # The DLL forwards these via CHIM_CommandReceived to MMKSetBehavior.psc
@@ -166,10 +245,11 @@ def format_turn_response(responses: list[dict]) -> str:
     for resp in responses:
         agent_id = resp.get("agent_id", "Unknown")
         utterance = resp.get("utterance")
-        actions = resp.get("actions", [])
+        actions = resp.get("actions") or []
+        acts = resp.get("acts") or []
         # actor_value_deltas: {"Aggression": 2, "Confidence": 3, ...} (None values skipped)
         avd_raw = resp.get("actor_value_deltas") or {}
         avd = {k: v for k, v in avd_raw.items() if v is not None}
-        all_lines.extend(format_agent_responses(agent_id, utterance, actions, avd))
+        all_lines.extend(format_agent_responses(agent_id, utterance, actions, avd, acts=acts))
 
     return "".join(line.format() for line in all_lines)

@@ -93,7 +93,7 @@ WORLD_DATA_TYPES: frozenset[str] = frozenset({
 
 
 # ---------------------------------------------------------------------------
-# HerikaServer Command Vocabulary (43 commands)
+# HerikaServer Command Vocabulary (+ MMK extensions: SetBehavior, PlaySong, StopSong)
 # ---------------------------------------------------------------------------
 
 COMMAND_VOCABULARY: frozenset[str] = frozenset({
@@ -118,6 +118,14 @@ COMMAND_VOCABULARY: frozenset[str] = frozenset({
     # Wire format: NPCName|command|SetBehavior@Aggression@2
     # Handled by MMKSetBehavior.psc (CHIM_CommandReceived ModEvent)
     "SetBehavior",
+    # MMK extension — music performance (an affordance: only offered to NPCs who
+    # can perform, see progeny/src/affordances.py).
+    # Wire format: NPCName|command|PlaySong@<song title | Lute | Flute | Drum | Any>
+    #              NPCName|command|StopSong
+    # Game side: vanilla BardSongsScript (quest 0x00074A55) — PlaySongRequest /
+    # StopAllSongs, driven by papyrus/MMKSetBehavior.psc (must be deployed to the
+    # game; until it is, the engine ignores these lines).
+    "PlaySong", "StopSong",
 })
 
 

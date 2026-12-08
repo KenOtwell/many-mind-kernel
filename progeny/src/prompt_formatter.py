@@ -75,6 +75,12 @@ ACTIONS (for things dials can't express — use sparingly):
   Intelligence: Inspect, LookAt, InspectSurroundings, SearchMemory
   Social: Talk, SetCurrentTask, MakeFollower, EndConversation, Relax
 
+AFFORDANCES: an agent's block may carry `affordances` — things only that NPC can do \
+(a bard can perform music). They are open to you, never required. Use one as an action, \
+with the command names it lists, e.g. {{"command": "PlaySong", "target": "<a song or \
+instrument from its lists>"}}; "StopSong" ends a performance. An agent with no \
+`affordances` has none.
+
 PROMPT STRUCTURE:
   group_context: shared scene — what everyone present can see and sense.
     group_display: each NPC's observable demeanor (their emotional "face").
@@ -254,8 +260,12 @@ def build_prompt(
     speech_earshot: dict | None = None,
     identities: dict[str, Any] | None = None,
     stable_prefix: str | None = None,
+    affordances: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """Build the 2-message chat completion array for a dispatch group.
+
+    affordances maps agent_id -> that NPC's affordance block (progeny.src.affordances);
+    it is shown only in the NPC's own Tier 0/1 block.
 
     If stable_prefix is provided (pre-serialized Layer 1a from
     build_shared_prefix()), it is prepended to the user content and
@@ -268,6 +278,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None),
+        affordances=affordances,
     )
 
     if stable_prefix:
@@ -324,6 +335,7 @@ def _build_data_payload(
     speech_earshot: dict | None = None,
     identities: dict[str, Any] | None = None,
     skip_stable: bool = False,
+    affordances: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -357,6 +369,7 @@ def _build_data_payload(
             scheduled, ctx, present_ids, harmonic_state, emotional_deltas,
             fact_pool, bundle, urg,
             identity_clause=(identities or {}).get(scheduled.agent_id),
+            affordance=(affordances or {}).get(scheduled.agent_id),
         )
         # Speaking role: addressee responds fully, bystanders stay quiet,
         # group_addressed means everyone can speak but should differentiate.
@@ -500,8 +513,12 @@ def _build_agent_block(
     memory_bundle: MemoryBundle | None = None,
     urgency: float = 0.0,
     identity_clause: dict[str, Any] | None = None,
+    affordance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a single agent block (Layer 2) scaled by tier AND urgency.
+
+    `affordance` (what only this NPC can do, e.g. perform music) rides in the Tier 0
+    and Tier 1 blocks — the tiers that may act. Tiers 2-3 only nudge dials.
 
     Tier scaling (Living Doc §Agent Priority Paging):
       Tier 0 (Full): all fields — identity, full buffers, full history,
@@ -558,6 +575,8 @@ def _build_agent_block(
         }
         if identity_clause:
             block["identity"] = identity_clause
+        if affordance:
+            block["affordances"] = affordance
         if recent_events:
             block["recent_events"] = recent_events
 
@@ -597,6 +616,8 @@ def _build_agent_block(
     }
     if identity_clause:
         block["identity"] = identity_clause
+    if affordance:
+        block["affordances"] = affordance
 
     # --- Curvature-driven truncation gradient (Tier 0 only) ---
     if urgency < 0.7:
