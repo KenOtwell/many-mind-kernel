@@ -53,6 +53,7 @@ from progeny.src import goal_priming
 from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
+from progeny.src import conversation_partner
 from progeny.src import acquaintance
 from progeny.src import valence
 from progeny.src import social_goals
@@ -1223,8 +1224,12 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # Resolve the addressee ONCE against the whole roster, not per dispatch group: a group that
     # does not contain the addressee would otherwise build its NPCs as "group_addressed" (which
     # may speak) instead of "bystander".
-    turn_addressee = prompt_formatter.resolve_addressee_id(
-        turn_context.player_input, all_agent_ids, turn_context.addressing_context)
+    # The partner is sticky: a follow-up with no name and no fresh listener stays with them.
+    turn_addressee = conversation_partner.resolve_with_partner(
+        _accumulator.partner,
+        prompt_formatter.resolve_addressee_with_source(
+            turn_context.player_input, all_agent_ids, turn_context.addressing_context),
+        all_agent_ids, turn_context.active_npc_ids)
 
     # Step 4: Parallel execution — all groups run concurrently
     group_tasks = [

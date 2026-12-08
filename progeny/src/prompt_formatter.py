@@ -217,33 +217,15 @@ INSTRUCTION_PROMPT = (
 ADDRESSEE_UNRESOLVED: Any = object()
 
 
-def resolve_addressee_id(
+def resolve_addressee_with_source(
     player_input: str,
     roster_ids: list[str],
     speech_earshot: dict | None = None,
-) -> str | None:
-    """Who is the player talking to, resolved against ALL the agent ids in the turn.
+) -> tuple[str | None, str | None]:
+    """(addressee, source) for the player's line, resolved against ALL the agent ids in the turn.
 
-    Resolve once per turn against the whole active roster and hand the result to every dispatch
-    group; resolving per group makes every NPC outside the addressee's group look "group_addressed".
-    """
-    return _resolve_addressee(player_input, [_Named(i) for i in roster_ids], speech_earshot)
-
-
-class _Named:
-    """Minimal roster entry: _resolve_addressee only needs an agent_id."""
-    __slots__ = ("agent_id",)
-
-    def __init__(self, agent_id: str) -> None:
-        self.agent_id = agent_id
-
-
-def _resolve_addressee(
-    player_input: str,
-    roster: list[ScheduledAgent],
-    speech_earshot: dict | None = None,
-) -> str | None:
-    """Determine which NPC the player is addressing.
+    source is "name" (the player named them), "listener" (the game says the player faces them),
+    "speaker" (an NPC spoke to the player last) or None (nobody in particular).
 
     Resolution order:
       1. Name match in player input (fuzzy: case-insensitive substring)
@@ -251,38 +233,54 @@ def _resolve_addressee(
          facing), so a bare follow-up like "ok" stays with whoever was spoken to. Only when the
          _speech speaker is not an agent, i.e. it really is the player talking.
       3. Last NPC who spoke to the player (an NPC speaker in the _speech earshot context)
-      4. None → group-addressed (no specific target identified)
+      4. None -> group-addressed (no specific target identified)
 
-    Returns the agent_id of the addressee, or None if the player is
-    addressing the group (triggers group_addressed role for all NPCs).
+    Resolve once per turn against the whole active roster and hand the result to every dispatch
+    group; resolving per group makes every NPC outside the addressee's group look "group_addressed".
     """
-    if not roster:
-        return None
-
-    roster_ids = [a.agent_id for a in roster]
+    if not roster_ids:
+        return None, None
     input_lower = player_input.lower()
 
     # 1. Name mentioned in player input
     for agent_id in roster_ids:
         # Match on first name or full name, case-insensitive
         name_lower = agent_id.lower()
-        # Try full name and first token (handles "Afelir Morel" → "afelir")
+        # Try full name and first token (handles "Afelir Morel" -> "afelir")
         first_name = name_lower.split()[0] if " " in name_lower else name_lower
         if name_lower in input_lower or first_name in input_lower:
-            return agent_id
+            return agent_id, "name"
 
     if speech_earshot is not None:
         speaker = speech_earshot.get("speaker", "")
         listener = speech_earshot.get("listener", "")
         # 2. The player spoke (the speaker is not an agent) to an NPC the game says it faced.
         if speaker not in roster_ids and listener and listener in roster_ids:
-            return listener
+            return listener, "listener"
         # 3. Last speaker to the player (from _speech earshot)
         if speaker and speaker in roster_ids:
-            return speaker
+            return speaker, "speaker"
 
-    # 4. No specific target → group-addressed
-    return None
+    # 4. No specific target -> group-addressed
+    return None, None
+
+
+def resolve_addressee_id(
+    player_input: str,
+    roster_ids: list[str],
+    speech_earshot: dict | None = None,
+) -> str | None:
+    """Just the addressee from resolve_addressee_with_source()."""
+    return resolve_addressee_with_source(player_input, roster_ids, speech_earshot)[0]
+
+
+def _resolve_addressee(
+    player_input: str,
+    roster: list[ScheduledAgent],
+    speech_earshot: dict | None = None,
+) -> str | None:
+    """Determine which NPC the player is addressing, from one dispatch group's roster."""
+    return resolve_addressee_id(player_input, [a.agent_id for a in roster], speech_earshot)
 
 
 # Tier-scaled fact limits for per-agent private knowledge

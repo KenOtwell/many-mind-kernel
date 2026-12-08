@@ -17,6 +17,7 @@ from typing import Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
 from shared.schemas import TickPackage, TypedEvent
+from progeny.src.conversation_partner import ConversationPartner, parse_participants
 from progeny.src.fact_pool import NpcBitIndex
 
 from typing import TYPE_CHECKING
@@ -189,6 +190,8 @@ class EventAccumulator:
         self._speech_earshot_ts: Optional[float] = None
         # True once the player's own _speech has arrived since the last turn was flushed
         self._player_speech_since_turn = False
+        # Who the player is talking to between turns (sticky; see conversation_partner.py)
+        self.partner = ConversationPartner()
         # ATMS fact pool — bitvector-tagged world knowledge
         self._fact_pool = fact_pool
         # Group-level shared timeline — the canonical record of "what happened"
@@ -236,6 +239,10 @@ class EventAccumulator:
         for event in package.events:
             if id(event) in duplicates:
                 continue
+
+            # The game closes a conversation: forget the partner if it was one of the participants.
+            if event.event_type == "infonpc_close":
+                self.partner.end_conversation(parse_participants(event.raw_data, event.parsed_data))
             event_type = event.event_type
 
             # Player input detection (Progeny's autonomous decision)
@@ -669,3 +676,4 @@ class EventAccumulator:
         self._speech_earshot = None
         self._speech_earshot_ts = None
         self._player_speech_since_turn = False
+        self.partner.clear()

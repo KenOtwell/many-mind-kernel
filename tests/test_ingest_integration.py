@@ -201,6 +201,45 @@ class TestFollowUpKeepsItsAddressee:
         assert roles == {"Lydia": "bystander", "Belethor": "addressee"}
 
 
+class TestStickyPartnerAcrossTurns:
+    async def _turn(self, text: str, ids, extra_events=()):
+        from shared.schemas import TickPackage
+        from tests.fixtures.factories import make_inputtext_event
+        pkg = TickPackage(events=list(extra_events) + [make_inputtext_event(text)],
+                          active_npc_ids=list(ids), tick_interval_ms=2000)
+        roles: dict[str, str] = {}
+
+        async def capture_generate(messages, **kwargs):
+            agent = prompt_payload(messages)["agents"][0]
+            roles[agent["agent_id"]] = agent["speaking_role"]
+            return GenerateResult(content=_mock_llm_response([agent["agent_id"]]))
+
+        with patch("progeny.src.llm_client.generate", side_effect=capture_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post("/ingest", content=pkg.model_dump_json(),
+                                  headers={"Content-Type": "application/json"})
+        return roles
+
+    @pytest.mark.asyncio
+    async def test_a_typed_follow_up_stays_with_the_partner(self):
+        ids = ["Lydia", "Belethor"]
+        first = await self._turn("Belethor, what do you have for sale?", ids)
+        assert first == {"Lydia": "bystander", "Belethor": "addressee"}
+        second = await self._turn("ok", ids)  # no name, no _speech: the partner is remembered
+        assert second == {"Lydia": "bystander", "Belethor": "addressee"}
+
+    @pytest.mark.asyncio
+    async def test_the_end_of_the_conversation_releases_the_partner(self):
+        from shared.schemas import TypedEvent
+        ids = ["Lydia", "Belethor"]
+        await self._turn("Belethor, what do you have for sale?", ids)
+        close = TypedEvent(event_type="infonpc_close", local_ts="2026-12-08T12:00:00", game_ts=300.0,
+                           raw_data="Belethor//Ken", parsed_data=None)
+        after = await self._turn("ok", ids, extra_events=[close])
+        assert after == {"Lydia": "group_addressed", "Belethor": "group_addressed"}
+
+
 class TestPromptPassedToLLM:
     @pytest.mark.asyncio
     async def test_prompt_contains_player_input(self):
