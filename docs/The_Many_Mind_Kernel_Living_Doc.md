@@ -2469,8 +2469,8 @@ Compiling custom Papyrus scripts (`.psc` → `.pex`) for the CHIM integration. D
 
 **Compiled artifacts**: `.pex` files go into `Data\Scripts` in the Skyrim install (or equivalent mod manager virtual folder). Attach to a persistent autostart Quest in Creation Kit.
 
-**MMK scripts** (source in `docs/AIAgent/.../Source/Scripts/`):
-* `MMKSetBehavior.psc` — Receives `SetBehavior` commands from Falcon via CHIM's `CHIM_CommandReceived` ModEvent. Parses `Aggression@2` format, applies `SetActorValue` to the target NPC. Dependencies: SKSE (`RegisterForModEvent`, `StringUtil`), CHIM (`AIAgentFunctions.getAgentByName`).
+**MMK scripts** (canonical, version-controlled source in `papyrus/`; the copies under the MO2 `mods\AIAgent\Source\Scripts` and `docs/AIAgent/` are gitignored deployment copies and may be stale):
+* `MMKSetBehavior.psc` — Receives MMK's custom wire commands from Falcon via CHIM's `CHIM_CommandReceived` ModEvent (dispatch for custom command names is still unverified in game; the header documents the fallback). Handles `SetBehavior` (`Aggression@2` format, `SetActorValue` on the NPC) and, since 2026-12, `PlaySong@<song title | Lute | Flute | Drum>` / `StopSong` (bard performance through vanilla `BardSongsScript`, quest `0x00074A55`). Followers, which the vanilla script refuses, are started by calling `PlayChosenSong` directly (Option B) with a short-lived follower-faction swap as fallback (Option A); the saved rank is kept in StorageUtil and restored. Progress ("begins to play", "finishes playing") is reported back as `infoaction` events. The header of the file has the in-game test steps. Dependencies: SKSE (`RegisterForModEvent`, `StringUtil`), PapyrusUtil (`StorageUtil`), CHIM (`AIAgentFunctions.getAgentByName`, `logMessageForActor`).
 
 ## Audio Pipeline (TTS / STT / ITT)
 
