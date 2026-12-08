@@ -52,6 +52,7 @@ from mindcore.event_log import get_event_log
 from progeny.src import goal_priming
 from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
+from progeny.src import affordances as affordances_mod
 from progeny.src import acquaintance
 from progeny.src import valence
 from progeny.src import social_goals
@@ -877,12 +878,17 @@ async def _run_group(
     Returns (agent_responses, generate_result). On LLM error returns empty + None.
     """
     identities: dict[str, Any] = {}
+    npc_affordances: dict[str, dict[str, Any]] = {}
     for scheduled in group.agents:
         kernel = identity_kernel.get(scheduled.agent_id)
         if kernel is not None:
             clause = kernel.self_clause()
             if clause:
                 identities[scheduled.agent_id] = clause
+        # What only this NPC can do (a bard can perform) — offered, never imposed.
+        offered = affordances_mod.for_agent(kernel)
+        if offered:
+            npc_affordances[scheduled.agent_id] = offered
 
     messages = prompt_formatter.build_prompt(
         turn_context, group.agents, all_active_npc_ids,
@@ -894,6 +900,7 @@ async def _run_group(
         identities=identities or None,
         stable_prefix=stable_prefix,
         addressee_id=addressee_id,
+        affordances=npc_affordances or None,
     )
 
     try:
@@ -908,6 +915,20 @@ async def _run_group(
         result.content, group.agent_ids,
     )
     return agent_responses, result
+
+
+def _effector_calls(resp: AgentResponse) -> list[tuple[str, str]]:
+    """(command, target) for each effector the agent chose: acts first, then legacy actions.
+
+    Mirrors what Falcon sends to the engine, so Progeny's own bookkeeping (e.g. the
+    agent's active task) sees the same commands the game does.
+    """
+    calls: list[tuple[str, str]] = [
+        (act.name, str(act.arguments.get("target") or ""))
+        for act in resp.acts if act.category == "effector"
+    ]
+    calls.extend((a.command, a.target or "") for a in resp.actions)
+    return calls
 
 
 def _aggregate_timings(results: list[GenerateResult | None]) -> LLMTimings:
@@ -1276,12 +1297,12 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                     logger.warning("Utterance write failed for %s (non-fatal): %s", resp.agent_id, exc)
 
         _scheduler.record_action(resp.agent_id)
-        # Extract SetCurrentTask actions → persist as active_task
-        for action in resp.actions:
-            if action.command == "SetCurrentTask":
+        # Extract SetCurrentTask (from acts, or legacy actions) → persist as active_task
+        for command, target in _effector_calls(resp):
+            if command == "SetCurrentTask":
                 buf = _accumulator._agent_buffers.get(resp.agent_id)
                 if buf:
-                    buf.active_task = action.target or ""
+                    buf.active_task = target
                     logger.info(
                         "Agent %s task: %s",
                         resp.agent_id,

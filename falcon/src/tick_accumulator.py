@@ -15,6 +15,7 @@ import logging
 import time
 from typing import Awaitable, Callable, Optional
 
+from falcon.src.speech_merge import SpeechMerger
 from shared.schemas import TickPackage, TypedEvent
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ class TickAccumulator:
         self._npc_voicetypes: dict[str, str] = {}
         self._task: Optional[asyncio.Task] = None
         self._last_tick_time: float = 0.0
+        # The CHIM DLL sends every player `_speech` twice (resolved + `#HERIKA_NPC1#`
+        # placeholder). The merger keeps the resolved one — see speech_merge.py.
+        self._speech_merger = SpeechMerger()
 
     async def start(self) -> None:
         """Start the background tick loop task."""
@@ -82,6 +86,8 @@ class TickAccumulator:
         strpos-based dispatch — the DLL may send addnpc variants.
         """
         async with self._lock:
+            if not self._speech_merger.offer(event):
+                return  # held for its resolved partner, or discarded as the duplicate
             self._buffer.append(event)
             if event.event_type.startswith("addnpc") and event.parsed_data:
                 npc_name = event.parsed_data.get("name")
@@ -104,6 +110,7 @@ class TickAccumulator:
             prev_names = list(self._active_npc_ids) if prev_count <= 10 else []
             self._active_npc_ids.clear()
             self._npc_voicetypes.clear()
+            self._speech_merger.reset()
         logger.info("NPC registry cleared (was %d NPCs: %s)", prev_count, prev_names)
 
     async def register_voicetype(self, npc_name: str, voicetype: str) -> None:
@@ -145,9 +152,10 @@ class TickAccumulator:
         now = time.monotonic()
 
         async with self._lock:
-            if not self._buffer:
+            # Lone placeholder `_speech` events whose grace period expired ride this tick.
+            events = self._buffer + self._speech_merger.release_due()
+            if not events:
                 return  # Skip empty ticks
-            events = self._buffer[:]
             self._buffer.clear()
             active_ids = list(self._active_npc_ids)
 
