@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Awaitable, Callable, Optional
 
-from falcon.src.speech_merge import SpeechMerger
+from falcon.src.speech_merge import SpeechMerger, speech_text_key
 from shared.schemas import TickPackage, TypedEvent
 
 logger = logging.getLogger(__name__)
@@ -66,6 +66,35 @@ class TickAccumulator:
         the next scheduled tick.
         """
         await self._fire_tick()
+
+    async def wait_for_player_speech(self, player_text: str, timeout: float = 0.25) -> bool:
+        """Wait until the DLL's resolved `_speech` for this player utterance is buffered.
+
+        The player's input arrives on its own connection and forces a tick at once, but the
+        DLL sends the matching `_speech` events a few milliseconds LATER (June 9 log: 0-8 ms
+        after the input in 85 of 111 utterances, about 100 ms in 8). Without this wait the
+        `_speech` (listener, distance, companions: who the player is talking to) misses the
+        tick that triggers the turn and lands in the next one. Call it after push() and
+        before force_tick(). Returns True if the `_speech` is buffered, False on timeout
+        (typed input, or an utterance with no `_speech`, simply pays the timeout).
+        """
+        key = speech_text_key(player_text)
+        if not key:
+            return False
+        deadline = time.monotonic() + timeout
+        while True:
+            async with self._lock:
+                for event in self._buffer:
+                    if (
+                        event.event_type == "_speech"
+                        and event.parsed_data
+                        and speech_text_key(str(event.parsed_data.get("speech") or "")) == key
+                    ):
+                        return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(0.01, remaining))
 
     async def stop(self) -> None:
         """Cancel the background tick task cleanly."""

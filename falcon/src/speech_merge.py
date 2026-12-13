@@ -44,6 +44,17 @@ _TEMPLATE_TOKEN_RE = re.compile(r"^#[A-Za-z0-9_]+#$")
 
 _MatchKey = tuple[float, str, str]
 
+# A leading "Speaker:" label ("Ken:anyway"), at most 40 characters before the colon.
+_SPEAKER_PREFIX_RE = re.compile(r"^[^:\n]{1,40}:\s*")
+
+
+def speech_text_key(text: str) -> str:
+    """Comparable form of an utterance: the leading "Speaker:" label removed, case and
+    whitespace folded. The player's input event and the DLL's resolved `_speech` event both
+    carry the label, the placeholder `_speech` does not; this makes all three comparable."""
+    stripped = _SPEAKER_PREFIX_RE.sub("", (text or "").strip(), count=1)
+    return " ".join(stripped.lower().split())
+
 
 def is_unresolved_listener(listener: object) -> bool:
     """True when `listener` is an unexpanded CHIM template token, e.g. "#HERIKA_NPC1#"."""

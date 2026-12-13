@@ -8,10 +8,12 @@ either order.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 
 from falcon.src.event_parsers import parse_speech
-from falcon.src.speech_merge import SpeechMerger, is_unresolved_listener
+from falcon.src.speech_merge import SpeechMerger, is_unresolved_listener, speech_text_key
 from falcon.src.tick_accumulator import TickAccumulator
 from shared.schemas import TickPackage, TypedEvent
 
@@ -253,3 +255,86 @@ class TestTickAccumulatorMerge:
         clock.advance(5.0)
         await acc.force_tick()
         assert shipped == []                      # held placeholder was forgotten
+
+
+# ---------------------------------------------------------------------------
+# The player's input waits for its _speech before the tick is forced
+# ---------------------------------------------------------------------------
+
+def _input(text: str = "Ken:anyway") -> TypedEvent:
+    """The stream input event (ginputtext) as the DLL sends it: text carries the speaker label."""
+    return TypedEvent(event_type="ginputtext", local_ts="t", game_ts=GAME_TS, raw_data=text)
+
+
+class TestSpeechTextKey:
+    def test_label_case_and_whitespace_are_folded(self):
+        assert speech_text_key("Ken:Hello,  Brian.") == speech_text_key("hello, brian.")
+        assert speech_text_key("  KEN: anyway ") == "anyway"
+
+    def test_only_the_first_label_is_removed(self):
+        assert speech_text_key("Ken:note: this") == "note: this"
+
+    def test_empty(self):
+        assert speech_text_key("") == ""
+        assert speech_text_key(None) == ""
+
+
+class TestWaitForPlayerSpeech:
+    async def _acc(self):
+        shipped: list[TickPackage] = []
+
+        async def capture(pkg: TickPackage) -> None:
+            shipped.append(pkg)
+
+        acc = TickAccumulator(interval_seconds=60.0, on_package=capture)
+        return acc, shipped
+
+    async def test_speech_arriving_during_the_wait_rides_the_same_tick(self):
+        """The June 9 pattern: the input is pushed first, the _speech pair a few ms later."""
+        acc, shipped = await self._acc()
+        await acc.push(_input())
+
+        async def late_pair() -> None:
+            await asyncio.sleep(0.03)
+            await acc.push(_placeholder("anyway"))
+            await acc.push(_resolved("anyway"))
+
+        task = asyncio.create_task(late_pair())
+        assert await acc.wait_for_player_speech("Ken:anyway", timeout=1.0) is True
+        await task
+        await acc.force_tick()
+
+        assert len(shipped) == 1
+        assert [e.event_type for e in shipped[0].events] == ["ginputtext", "_speech"]
+        assert shipped[0].events[1].parsed_data["listener"] == "Deem-Ja"
+
+    async def test_already_buffered_speech_returns_at_once(self):
+        acc, _ = await self._acc()
+        await acc.push(_resolved("anyway"))
+        start = time.monotonic()
+        assert await acc.wait_for_player_speech("Ken:anyway", timeout=1.0) is True
+        assert time.monotonic() - start < 0.5
+
+    async def test_times_out_when_no_speech_comes(self):
+        acc, _ = await self._acc()
+        await acc.push(_input())
+        start = time.monotonic()
+        assert await acc.wait_for_player_speech("Ken:anyway", timeout=0.1) is False
+        assert 0.09 <= time.monotonic() - start < 1.0
+
+    async def test_a_different_utterance_does_not_satisfy_the_wait(self):
+        acc, _ = await self._acc()
+        await acc.push(_resolved("something else"))
+        assert await acc.wait_for_player_speech("Ken:anyway", timeout=0.1) is False
+
+    async def test_a_held_placeholder_alone_does_not_satisfy_the_wait(self):
+        """Only the resolved event (real listener) counts; the placeholder is held back."""
+        acc, _ = await self._acc()
+        await acc.push(_placeholder("anyway"))
+        assert await acc.wait_for_player_speech("Ken:anyway", timeout=0.1) is False
+
+    async def test_empty_input_does_not_wait(self):
+        acc, _ = await self._acc()
+        start = time.monotonic()
+        assert await acc.wait_for_player_speech("", timeout=1.0) is False
+        assert time.monotonic() - start < 0.5

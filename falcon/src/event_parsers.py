@@ -68,6 +68,68 @@ def parse_speech(data: str) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
+# infonpc / infonpc_close → who is around / who was in the conversation
+# ---------------------------------------------------------------------------
+
+# The DLL appends " (far away)" to names it considers out of conversational range.
+_FAR_AWAY_RE = re.compile(r"\s*\(far away\)\s*$", re.IGNORECASE)
+_BEINGS_PREFIX_RE = re.compile(r"^\s*\(?\s*beings in range\s*:", re.IGNORECASE)
+
+
+def _split_far_away(token: str) -> tuple[str, bool]:
+    """'Bryst (far away)' -> ('Bryst', True); 'Bryst' -> ('Bryst', False)."""
+    name = token.strip()
+    stripped = _FAR_AWAY_RE.sub("", name).strip()
+    return stripped, stripped != name
+
+
+def parse_infonpc(data: str) -> Optional[dict]:
+    """infonpc → {"beings": [{"name", "far_away"}, ...]}.
+
+    Wire sample (2026-06-09 session):
+        (beings in range:Bryst,Deem-Ja (far away),)
+    The list ends with a trailing comma before the closing parenthesis. Returns None
+    when the payload isn't in that shape.
+    """
+    m = _BEINGS_PREFIX_RE.match(data or "")
+    if not m:
+        return None
+    body = data[m.end():].strip()
+    if body.endswith(",)") or body == ")":
+        body = body[:-1]  # the wrapper's closing parenthesis, not part of a name
+    beings = []
+    for token in body.split(","):
+        name, far = _split_far_away(token)
+        if name:
+            beings.append({"name": name, "far_away": far})
+    return {"beings": beings}
+
+
+def parse_infonpc_close(data: str) -> Optional[dict]:
+    """infonpc_close → {"participants": [names], "far_away": [names]}.
+
+    The game closes a conversation. Wire samples (2026-06-09 session):
+        Deem-Ja/Bryst//Ken        Bryst (far away)//Ken        Bryst (far away)/
+    Slash-separated, empty slots, a " (far away)" suffix on some names, and the
+    player's own name (not "Player") among them. `participants` has the clean
+    names, in order, empties dropped; `far_away` is the subset that carried the
+    suffix.
+    """
+    participants: list[str] = []
+    far_away: list[str] = []
+    for token in (data or "").split("/"):
+        name, far = _split_far_away(token)
+        if not name:
+            continue
+        participants.append(name)
+        if far:
+            far_away.append(name)
+    if not participants:
+        return None
+    return {"participants": participants, "far_away": far_away}
+
+
+# ---------------------------------------------------------------------------
 # chat → ChatData-like dict
 # ---------------------------------------------------------------------------
 
@@ -455,6 +517,8 @@ def parse_named_cell_static(data: str) -> Optional[dict]:
 
 _PARSERS: dict[str, callable] = {
     "_speech":            parse_speech,
+    "infonpc":            parse_infonpc,
+    "infonpc_close":      parse_infonpc_close,
     "chat":               parse_chat,
     "addnpc":             parse_addnpc,
     "updatestats":        parse_updatestats,

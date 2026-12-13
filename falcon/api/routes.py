@@ -54,6 +54,16 @@ _tick_accumulator: Optional[TickAccumulator] = None
 # Stream handlers await this instead of returning empty immediately.
 _response_ready = asyncio.Event()
 
+# How long a player's input waits for the DLL's matching `_speech` before the tick that
+# triggers the turn is forced (see TickAccumulator.wait_for_player_speech). Small against
+# the seconds an LLM turn takes; a typed line with no `_speech` pays all of it.
+_SPEECH_SETTLE_SECONDS = 0.25
+
+# Event types whose payload is logged at INFO. The generic log line records only the type,
+# which left questions about the DLL's `listener` and conversation events unanswerable
+# from the logs.
+_PAYLOAD_LOGGED_TYPES = frozenset({"_speech", "infonpc_close"})
+
 
 # ---------------------------------------------------------------------------
 # Lifecycle
@@ -265,6 +275,12 @@ async def comm_endpoint_catchall(request: Request) -> Response:
         )
         await _tick_accumulator.push(event)
 
+        # The DLL sends this utterance's `_speech` (who the player addressed) a few ms after
+        # the input; give it a moment so it rides the same tick instead of the next one.
+        settled = await _tick_accumulator.wait_for_player_speech(
+            parsed.data, timeout=_SPEECH_SETTLE_SECONDS)
+        logger.debug("Player input: matching _speech %s", "arrived" if settled else "not seen")
+
         # Force immediate tick so Progeny gets the input now
         await _tick_accumulator.force_tick()
 
@@ -300,6 +316,8 @@ async def _handle_skse_request(request: Request) -> Response:
         logger.info("SKSE event: path=%s type=%s game_ts=%.1f session=%s profile=%s",
                     request_path, parsed.event_type, parsed.game_ts,
                     parsed.is_session, request_profile)
+        if parsed.event_type in _PAYLOAD_LOGGED_TYPES:
+            logger.info("SKSE payload: %s %.400s", parsed.event_type, parsed.data)
     else:
         logger.debug("SKSE poll: request")
 
