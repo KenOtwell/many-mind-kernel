@@ -16,9 +16,13 @@ import time
 from typing import Awaitable, Callable, Optional
 
 from falcon.src.speech_merge import SpeechMerger, speech_text_key
-from shared.schemas import TickPackage, TypedEvent
+from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
 
 logger = logging.getLogger(__name__)
+
+# A scene poll older than this is not stamped on ticks: the poller has stopped (game paused, script
+# off, or a load) and positions this old describe a different moment.
+SCENE_MAX_AGE_SECONDS = 60.0
 
 
 class TickAccumulator:
@@ -50,6 +54,10 @@ class TickAccumulator:
         # load, just BEFORE `init`). Stamped on every TickPackage. Deliberately not cleared with
         # the NPC registry: clear_npcs() runs on that `init`, after the name has arrived.
         self._player_name: Optional[str] = None
+        # The latest in-game scene poll (`mmk_scene`), kept OUT of the event buffer: it is data for
+        # Progeny's geometry, never prompt text, and it arrives every couple of seconds.
+        self._scene: Optional[SceneSnapshot] = None
+        self._scene_at: float = 0.0
         self._task: Optional[asyncio.Task] = None
         self._last_tick_time: float = 0.0
         # The CHIM DLL sends every player `_speech` twice (resolved + `#HERIKA_NPC1#`
@@ -149,6 +157,7 @@ class TickAccumulator:
             self._active_npc_ids.clear()
             self._npc_voicetypes.clear()
             self._speech_merger.reset()
+            self._scene = None  # positions belong to the world that was just reset
         logger.info("NPC registry cleared (was %d NPCs: %s)", prev_count, prev_names)
 
     async def register_voicetype(self, npc_name: str, voicetype: str) -> None:
@@ -170,6 +179,23 @@ class TickAccumulator:
         a stale read on the same tick, which TTS handles via its fallback path.
         """
         return self._npc_voicetypes.get(npc_name)
+
+    def update_scene(self, snapshot: dict) -> bool:
+        """Keep the latest scene poll (a dict from event_parsers.parse_mmk_scene). False if invalid.
+
+        Sync and lock-free on purpose: a single reference swap, called from the event loop only.
+        """
+        try:
+            self._scene = SceneSnapshot.model_validate(snapshot)
+        except Exception:
+            logger.warning("mmk_scene: snapshot rejected: %.120s", snapshot)
+            return False
+        self._scene_at = time.monotonic()
+        return True
+
+    def get_scene_age(self) -> Optional[float]:
+        """Seconds since the latest scene poll, or None if there is none (for /health)."""
+        return None if self._scene is None else time.monotonic() - self._scene_at
 
     def get_player_name(self) -> Optional[str]:
         """The player character's name as the game reported it, or None before the first `playerinfo`."""
@@ -201,6 +227,8 @@ class TickAccumulator:
             self._buffer.clear()
             active_ids = list(self._active_npc_ids)
             player_name = self._player_name
+            scene = self._scene
+            scene_age = now - self._scene_at
 
         elapsed_ms = int((now - self._last_tick_time) * 1000)
         self._last_tick_time = now
@@ -210,6 +238,8 @@ class TickAccumulator:
             tick_interval_ms=elapsed_ms,
             active_npc_ids=active_ids,
             player_name=player_name,
+            scene=(scene.model_copy(update={"age_ms": int(scene_age * 1000)})
+                   if scene is not None and scene_age <= SCENE_MAX_AGE_SECONDS else None),
         )
 
         logger.debug(

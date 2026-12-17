@@ -15,7 +15,7 @@ from qdrant_client import AsyncQdrantClient
 
 from falcon.api.routes import (
     router, startup as routes_startup, shutdown as routes_shutdown,
-    _handle_turn_response,
+    _handle_turn_response, _handle_unsolicited, _handle_disconnect,
 )
 from falcon.src import progeny_protocol
 from mindcore import embedding, emotional
@@ -56,7 +56,11 @@ async def lifespan(app: FastAPI):
                 "set" if api_key else "none")
     await routes_startup()
     # Connect to Progeny via WebSocket (auto-reconnects on failure)
-    await progeny_protocol.connect(on_turn_response=_handle_turn_response)
+    await progeny_protocol.connect(
+        on_turn_response=_handle_turn_response,
+        on_unsolicited=_handle_unsolicited,
+        on_disconnect=_handle_disconnect,
+    )
     yield
     await routes_shutdown()
     await progeny_protocol.close()

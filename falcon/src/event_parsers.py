@@ -191,6 +191,66 @@ def parse_playerinfo(data: str) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
+# mmk_scene → SceneSnapshot (the in-game scene poller, papyrus/MMKSetBehavior.psc)
+# ---------------------------------------------------------------------------
+
+# The poller reports through `AIAgentFunctions.logMessage("mmk_scene@<payload>", "setconf")`, a
+# transport that is known to work (`setconf` events with a `key@value` body are what CHIM itself
+# sends); routes.py unwraps it. Payload, version 1, all numbers whole units or degrees:
+#     S~1~<radius>;P~x~y~z~yaw~crosshair;N~name~x~y~z~yaw~heading~playerHeading~distance~flags~rh~lh;N~...
+# Records are separated by `;`, fields by `~`. `flags` is a string of letters: D weapon drawn,
+# C in combat, S in a scene, F follower. A name may contain commas or spaces but not `;` or `~`.
+
+
+def _num(value: str, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_mmk_scene(data: str) -> Optional[dict]:
+    """mmk_scene payload → SceneSnapshot dict (see shared.schemas), or None when there is no player record.
+
+    Tolerant: a malformed NPC record is skipped, missing trailing fields default, and a newer
+    version is still read as far as it matches. Never raises.
+    """
+    snapshot: dict = {"version": 1, "radius": 0.0, "player": None, "npcs": []}
+    for record in (data or "").split(";"):
+        fields = record.split("~")
+        kind = fields[0].strip()
+        if kind == "S":
+            snapshot["version"] = int(_num(fields[1] if len(fields) > 1 else "1", 1))
+            snapshot["radius"] = _num(fields[2] if len(fields) > 2 else "0")
+        elif kind == "P" and len(fields) >= 4:
+            crosshair = fields[5].strip() if len(fields) > 5 else ""
+            snapshot["player"] = {
+                "x": _num(fields[1]), "y": _num(fields[2]), "z": _num(fields[3]),
+                "yaw": _num(fields[4]) if len(fields) > 4 else 0.0,
+                "crosshair": crosshair or None,
+            }
+        elif kind == "N" and len(fields) >= 5 and fields[1].strip():
+            def at(i: int, default: str = "") -> str:
+                return fields[i] if len(fields) > i else default
+
+            flags = at(9).upper()
+            snapshot["npcs"].append({
+                "name": fields[1].strip(),
+                "x": _num(at(2)), "y": _num(at(3)), "z": _num(at(4)), "yaw": _num(at(5)),
+                "heading": _num(at(6), None) if at(6) != "" else None,
+                "player_heading": _num(at(7), None) if at(7) != "" else None,
+                "distance": _num(at(8)),
+                "drawn": "D" in flags, "in_combat": "C" in flags,
+                "in_scene": "S" in flags, "follower": "F" in flags,
+                "right_hand": at(10).strip(), "left_hand": at(11).strip(),
+            })
+    if snapshot["player"] is None:
+        logger.warning("mmk_scene: no player record in %.80s", data)
+        return None
+    return snapshot
+
+
+# ---------------------------------------------------------------------------
 # chat → ChatData-like dict
 # ---------------------------------------------------------------------------
 
@@ -581,6 +641,7 @@ _PARSERS: dict[str, callable] = {
     "infonpc":            parse_infonpc,
     "infonpc_close":      parse_infonpc_close,
     "playerinfo":         parse_playerinfo,
+    "mmk_scene":          parse_mmk_scene,
     "chat":               parse_chat,
     "addnpc":             parse_addnpc,
     "updatestats":        parse_updatestats,

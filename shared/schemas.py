@@ -263,6 +263,50 @@ class TypedEvent(BaseModel):
     request_path: Optional[str] = None
 
 
+class ScenePlayer(BaseModel):
+    """The player as the in-game scene poller sees them (game units, degrees)."""
+    x: float
+    y: float
+    z: float
+    yaw: float = Field(0.0, description="Actor.GetAngleZ(), degrees. Which way zero points is unverified.")
+    crosshair: Optional[str] = Field(
+        None, description="Display name of the actor under the crosshair, if any (Game.GetCurrentCrosshairRef).")
+
+
+class SceneNpc(BaseModel):
+    """One CHIM agent near the player, from the scene poller. Names match `addnpc` names."""
+    name: str
+    x: float
+    y: float
+    z: float
+    yaw: float = 0.0
+    heading: Optional[float] = Field(
+        None, description="NPC.GetHeadingAngle(player): degrees, -180..180, 0 = the NPC's body faces the player.")
+    player_heading: Optional[float] = Field(
+        None, description="Player.GetHeadingAngle(NPC): degrees, -180..180, 0 = the player's body faces the NPC.")
+    distance: float = 0.0
+    drawn: bool = Field(False, description="Weapon drawn (Actor.IsWeaponDrawn).")
+    in_combat: bool = Field(False, description="Actor.IsInCombat.")
+    in_scene: bool = Field(False, description="Actor.GetCurrentScene() is set.")
+    follower: bool = Field(False, description="In vanilla CurrentFollowerFaction.")
+    right_hand: str = Field("", description="Name of the weapon in the right hand, if any.")
+    left_hand: str = Field("", description="Name of the weapon in the left hand, if any.")
+
+
+class SceneSnapshot(BaseModel):
+    """Falcon → Progeny: the latest `mmk_scene` poll (papyrus/MMKSetBehavior.psc), stamped on ticks.
+
+    Data, not text: it never becomes an event or prompt text. `age_ms` is how old the poll was when
+    the tick left Falcon. Positions are game units (about 1.43 cm per unit, from memory).
+    """
+    version: int = 1
+    radius: float = 0.0
+    game_ts: float = 0.0
+    age_ms: int = 0
+    player: ScenePlayer
+    npcs: list[SceneNpc] = Field(default_factory=list)
+
+
 class TickPackage(BaseModel):
     """
     Falcon → Progeny: one tick window of typed SKSE events.
@@ -287,6 +331,11 @@ class TickPackage(BaseModel):
         default=None,
         description="The player character's own name in this game (it changes per game), as read in "
                     "game by Falcon. Progeny never treats it as an NPC.",
+    )
+    scene: Optional[SceneSnapshot] = Field(
+        default=None,
+        description="The latest in-game scene poll (positions, headings, weapon and combat flags), at "
+                    "most about a minute old; None when the poller is not running.",
     )
 
 
@@ -477,6 +526,13 @@ class TurnResponse(BaseModel):
     processing_time_ms: int = 0
     model_used: str = "stub"
     llm_timings: Optional[LLMTimings] = None
+    final: bool = Field(
+        True,
+        description="False when more frames for the same tick_id follow. Falcon releases the game's held "
+                    "input stream on the first frame that has a line, or on a final frame; an empty "
+                    "frame with final=False never releases it. The default (True) is the old "
+                    "one-frame-per-turn behaviour.",
+    )
 
 
 class AckResponse(BaseModel):
@@ -488,3 +544,38 @@ class AckResponse(BaseModel):
     """
     tick_id: UUID
     status: str = "accumulated"
+
+
+# ---------------------------------------------------------------------------
+# Falcon -> Progeny speech-floor frames (Falcon's estimate; see falcon/src/speech_ledger.py)
+# ---------------------------------------------------------------------------
+
+class LineSettlement(BaseModel):
+    """Falcon -> Progeny, frame type `settlement`: what became of one generated line.
+
+    An ESTIMATE from delivery time, the line's length (the WAV's duration once synthesis has
+    finished, else characters at a fixed speaking rate) and whether the player spoke in between.
+    The game reports nothing about playback, so `cut_off` and `never_spoken` are heuristics.
+    `(turn_id, agent_id)` identifies the line (one utterance per agent per turn).
+    """
+    turn_id: UUID
+    agent_id: str
+    utterance_key: Optional[str] = None
+    status: Literal["played", "cut_off", "never_spoken"]
+    fraction: float = Field(1.0, ge=0.0, le=1.0, description="Share of the line estimated to have been spoken.")
+    spoken_text: str = Field("", description="The estimated-spoken part of the text (cut at a word boundary).")
+    basis: Literal["wav", "text"] = Field("text", description="What the duration estimate came from.")
+    delivered_at: datetime
+    settled_at: datetime
+
+
+class FloorState(BaseModel):
+    """Falcon -> Progeny, frame type `floor`: who holds the speech floor, sent on every change.
+
+    `free` is False from the moment a generated line is handed to the game until its estimated end
+    (or until the player speaks over it), True otherwise. Also sent once after each (re)connect.
+    Canned NPC dialogue is not tracked (the game does not say when it starts or ends).
+    """
+    free: bool
+    since: datetime
+    reason: str = ""

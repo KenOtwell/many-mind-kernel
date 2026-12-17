@@ -54,6 +54,7 @@ from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
+from progeny.src.speech_floor import SpeechFloor
 from progeny.src import acquaintance
 from progeny.src import valence
 from progeny.src import social_goals
@@ -76,6 +77,8 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 _fact_pool = FactPool()
 _accumulator = EventAccumulator(fact_pool=_fact_pool)
+# Falcon's speech-floor reports (WebSocket frames `floor` and `settlement`): a passive store.
+_speech_floor = SpeechFloor()
 _scheduler = AgentScheduler()
 _harmonic_state = HarmonicState()
 # Active (playthrough, chunk) identity that memory writes are stamped with. Stays
@@ -1464,8 +1467,13 @@ async def ws_channel(websocket: WebSocket) -> None:
 
     Frame format (JSON):
         Falcon→Progeny:  {"type": "tick", "data": <TickPackage>}
+                          {"type": "floor", "data": <FloorState>}            (speech floor, on every change)
+                          {"type": "settlement", "data": <LineSettlement>}   (what became of a line; an estimate)
         Progeny→Falcon:  {"type": "ack", "data": <AckResponse>}
-                          {"type": "turn_response", "data": <TurnResponse>}
+                          {"type": "turn_response", "data": <TurnResponse>}  (`final=False` when more frames
+                                                                         for the same tick follow)
+                          {"type": "unsolicited", "data": <TurnResponse>}   (a line nobody asked for; it
+                                                                         never releases a held input)
     """
     await websocket.accept()
     logger.info("Falcon WebSocket connected")
@@ -1509,6 +1517,14 @@ async def ws_channel(websocket: WebSocket) -> None:
 
             if frame.get("type") == "heartbeat":
                 await websocket.send_text(json.dumps({"type": "heartbeat"}))
+                continue
+
+            if frame.get("type") == "floor":
+                _speech_floor.on_floor(frame.get("data") or {})
+                continue
+
+            if frame.get("type") == "settlement":
+                _speech_floor.on_settlement(frame.get("data") or {})
                 continue
 
             if frame.get("type") != "tick":

@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import base64
+import wave
+from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
 
@@ -24,7 +26,8 @@ from shared.constants import PLAYER_INPUT_TYPES
 
 from falcon.src.wire_protocol import parse_event, format_turn_response
 from falcon.src import progeny_protocol
-from falcon.src.event_parsers import parse_typed_data
+from falcon.src.event_parsers import parse_mmk_scene, parse_typed_data
+from falcon.src.speech_ledger import LineInfo, SpeechLedger
 from falcon.src.tick_accumulator import TickAccumulator
 from falcon.src import tts as tts_service
 from shared.schemas import TypedEvent, TickPackage, TurnResponse
@@ -49,9 +52,37 @@ _response_queue: deque[str] = deque(maxlen=64)
 # Tick accumulator: initialised in startup(), torn down in shutdown().
 _tick_accumulator: Optional[TickAccumulator] = None
 
-# Signal for stream-hold: set when a turn response is queued.
-# Stream handlers await this instead of returning empty immediately.
-_response_ready = asyncio.Event()
+class WireText(str):
+    """A queued wire string that remembers which generated lines it carries (for the speech ledger)
+    and which player input's tick it answers (None for an unsolicited line)."""
+    lines: tuple = ()
+    answers: Optional[UUID] = None
+
+
+class _Waiter:
+    """A player input whose HTTP stream is held open until Progeny answers THAT input's tick.
+
+    `tick_id` is bound in _process_tick, before the tick leaves for Progeny, so an answer can
+    never arrive before its waiter knows what to listen for. `done` is set by _release_tick.
+    """
+
+    def __init__(self, event: TypedEvent) -> None:
+        self.event = event
+        self.tick_id: Optional[UUID] = None
+        self.done = asyncio.Event()
+
+
+# Held player-input streams, oldest first. Each is released by the answer to its own tick: the
+# first frame that carries a line, or a final frame (TurnResponse.final); never by a frame for
+# another tick, an unsolicited line, or an empty frame that says more is coming.
+_waiters: list[_Waiter] = []
+
+# Falcon's estimate of what became of each line handed to the game, and who holds the speech floor
+# (see speech_ledger.py). The poll loop turns its output into `settlement` and `floor` frames.
+_ledger = SpeechLedger()
+_LEDGER_POLL_SECONDS = 0.2
+_ledger_task: Optional[asyncio.Task] = None
+_announced_connection = 0
 
 # TTS runs after the wire text is queued (see _handle_turn_response). xVASynth holds one voice
 # model at a time, so synthesis jobs from successive turns take turns on this lock. The set keeps
@@ -80,12 +111,13 @@ async def startup() -> None:
     Also probes xVASynth so we know up front whether the TTS pipeline is
     available, rather than failing silently mid-turn.
     """
-    global _tick_accumulator
+    global _tick_accumulator, _ledger_task
     _tick_accumulator = TickAccumulator(
         interval_seconds=settings.falcon.tick_interval_seconds,
         on_package=_process_tick,
     )
     await _tick_accumulator.start()
+    _ledger_task = asyncio.create_task(_ledger_loop(), name="falcon_speech_ledger")
 
     # xVASynth health probe — non-fatal. A miss here means dialogue will
     # still be delivered as text but no audio will be generated.
@@ -104,6 +136,9 @@ async def startup() -> None:
 
 async def shutdown() -> None:
     """Shut down the tick accumulator (called from lifespan in server.py)."""
+    if _ledger_task is not None:
+        _ledger_task.cancel()
+        await asyncio.gather(_ledger_task, return_exceptions=True)
     if _tick_accumulator is not None:
         await _tick_accumulator.stop()
     for task in list(_tts_tasks):
@@ -128,6 +163,9 @@ async def health():
         "queue_depth": len(_response_queue),
         "active_npcs": active_npcs,
         "tick_interval_s": settings.falcon.tick_interval_seconds,
+        "held_streams": len(_waiters),
+        "floor_free": _ledger.floor_free,
+        "scene_age_s": (None if _tick_accumulator is None else _tick_accumulator.get_scene_age()),
     }
 
 
@@ -282,32 +320,37 @@ async def comm_endpoint_catchall(request: Request) -> Response:
             request_profile=request_profile,
             request_path=request_path,
         )
-        # Arm the wait BEFORE the input can leave for Progeny. The timer tick may ship it during
-        # the settle wait below, and a turn with nothing to say comes back in milliseconds;
-        # clearing after force_tick() could wipe that answer and hang this stream until CHIM's
-        # HTTP timeout (CHIM does not poll while the stream is held).
-        _response_ready.clear()
-        await _tick_accumulator.push(event)
+        # The player speaking over an NPC cuts that NPC off (as far as Falcon can estimate).
+        _ledger.player_spoke()
+        # Register for the answer to THIS input's tick BEFORE the input can leave: the tick that
+        # carries it is bound to the waiter in _process_tick, so a reply (an empty turn comes back
+        # in milliseconds) can never be missed, and a reply for some other tick never releases it.
+        waiter = _Waiter(event)
+        _waiters.append(waiter)
+        try:
+            await _tick_accumulator.push(event)
 
-        # The DLL sends this utterance's `_speech` (who the player addressed) a few ms after
-        # the input; give it a moment so it rides the same tick instead of the next one.
-        settled = await _tick_accumulator.wait_for_player_speech(
-            parsed.data, timeout=_SPEECH_SETTLE_SECONDS)
-        logger.debug("Player input: matching _speech %s", "arrived" if settled else "not seen")
+            # The DLL sends this utterance's `_speech` (who the player addressed) a few ms after
+            # the input; give it a moment so it rides the same tick instead of the next one.
+            settled = await _tick_accumulator.wait_for_player_speech(
+                parsed.data, timeout=_SPEECH_SETTLE_SECONDS)
+            logger.debug("Player input: matching _speech %s", "arrived" if settled else "not seen")
 
-        # Force immediate tick so Progeny gets the input now
-        await _tick_accumulator.force_tick()
+            # Force immediate tick so Progeny gets the input now
+            await _tick_accumulator.force_tick()
 
-        # Await Progeny's response — no artificial timeout.
-        # The LLM takes as long as it takes. The only hard cap is a
-        # connection-level failure (WebSocket drop, Progeny crash),
-        # which surfaces as _response_ready never being set.
-        # CHIM's own HTTP timeout provides the outer safety net;
-        # CHIM does NOT poll `request` while the stream is held open.
-        await _response_ready.wait()
+            # Await Progeny's answer to this tick: no artificial timeout. The LLM takes as long
+            # as it takes. The ways out are an answer, a failed send (_process_tick) and a
+            # dropped Progeny link (_handle_disconnect). CHIM's own HTTP timeout is the outer
+            # safety net; CHIM does NOT poll `request` while the stream is held open.
+            await waiter.done.wait()
+        finally:
+            if waiter in _waiters:
+                _waiters.remove(waiter)
 
-        # Dequeue and return on this connection
-        return _dequeue_response()
+        # Return on this connection the line that answers THIS input, not whatever is oldest in
+        # the queue (an unsolicited line may have been queued first).
+        return _dequeue_response(prefer=waiter.tick_id)
 
     # All other events: normal fire-and-forget path
     return await _handle_skse_request(request)
@@ -322,6 +365,19 @@ async def _handle_skse_request(request: Request) -> Response:
 
     if parsed is None:
         return _empty()
+
+    # The scene poller (papyrus/MMKSetBehavior.psc) reports every couple of seconds. It is data for
+    # Progeny's geometry, not an event: it is kept as the latest snapshot and stamped on ticks, and
+    # never queued as an event (an unrouted event would become prompt text).
+    scene_payload = _scene_payload(parsed)
+    if scene_payload is not None:
+        snapshot = parse_mmk_scene(scene_payload)
+        if snapshot is not None and _tick_accumulator is not None:
+            _tick_accumulator.update_scene(snapshot)
+        return _empty()
+
+    if parsed.event_type in PLAYER_INPUT_TYPES:
+        _ledger.player_spoke()
 
     # Diagnostic: log every non-polling event at INFO so addnpc/init visibility
     # is guaranteed regardless of log level.  request events are too frequent.
@@ -356,6 +412,7 @@ async def _handle_skse_request(request: Request) -> Response:
         if parsed.event_type in ("init", "wipe", "playerdied"):
             if _tick_accumulator is not None:
                 await _tick_accumulator.clear_npcs()
+            _ledger.reset()
             logger.info("Session reset (%s) — NPC registry cleared", parsed.event_type)
         else:
             logger.info("Session signal: %s", parsed.event_type)
@@ -453,6 +510,31 @@ async def _decode_skse_request(request: Request) -> str:
 # Tick processing
 # ---------------------------------------------------------------------------
 
+def _scene_payload(parsed) -> Optional[str]:
+    """The body of an `mmk_scene` report, or None for any other event.
+
+    The Papyrus poller sends it as a `setconf` (`mmk_scene@<payload>`), a transport that is known to
+    work; a bare `mmk_scene` event is accepted too.
+    """
+    if parsed.event_type == "mmk_scene":
+        return parsed.data
+    if parsed.event_type == "setconf" and parsed.data.startswith("mmk_scene@"):
+        return parsed.data[len("mmk_scene@"):]
+    return None
+
+
+def _release_tick(tick_id: UUID) -> None:
+    """Release every held input stream whose tick this is."""
+    for waiter in _waiters:
+        if waiter.tick_id == tick_id:
+            waiter.done.set()
+
+
+def _release_all() -> None:
+    for waiter in _waiters:
+        waiter.done.set()
+
+
 async def _process_tick(package: TickPackage) -> None:
     """Send TickPackage to Progeny via WebSocket. Non-blocking, fire-and-forget.
 
@@ -460,20 +542,34 @@ async def _process_tick(package: TickPackage) -> None:
     called by the WebSocket receive loop when Progeny delivers results.
     The tick loop never stalls.
     """
+    # Bind each held input to the tick that carries it BEFORE the tick leaves.
+    for waiter in _waiters:
+        if waiter.tick_id is None and any(event is waiter.event for event in package.events):
+            waiter.tick_id = package.tick_id
+    sent = False
     try:
-        await progeny_protocol.send_tick(package)
+        sent = await progeny_protocol.send_tick(package)
     except Exception:
         logger.exception("Failed to send tick package")
+    if not sent:
+        _release_tick(package.tick_id)  # no answer can come: do not hold the game's stream for one
+
+
+async def _handle_disconnect() -> None:
+    """The Progeny link dropped: any answer still owed is lost, so let the held streams go."""
+    if _waiters:
+        logger.warning("Progeny link lost with %d input stream(s) held - releasing them", len(_waiters))
+    _release_all()
 
 
 async def _handle_turn_response(turn: TurnResponse) -> None:
-    """Callback for WebSocket receive loop: process a completed TurnResponse.
+    """Callback for WebSocket receive loop: an answer to a player input (a `turn_response` frame).
 
-    Resolves utterance_key references to inline text via Qdrant, formats
-    to CHIM wire protocol, and enqueues for SKSE polling or stream-hold.
-    Always signals _response_ready so stream handlers unblock — even for
-    empty responses (0 agents scheduled). Otherwise the stream handler
-    hangs until timeout when Progeny has no agents to schedule.
+    Resolves utterance_key references to inline text via Qdrant, formats to CHIM wire protocol and
+    enqueues for SKSE polling or stream-hold. It releases the held stream of the tick it answers,
+    and only that one: on the first frame that carries a line, or on a frame marked `final` (the
+    default, so an empty single-frame turn still releases it when nobody has anything to say).
+    A frame with `final=False` and no line never releases it.
 
     The wire text is queued BEFORE any synthesis and TTS runs afterwards in the
     background: the game never uses the synthesized audio (it goes to a diagnostic
@@ -481,57 +577,86 @@ async def _handle_turn_response(turn: TurnResponse) -> None:
     xVASynth call (about 1.4 to 1.9 s) per utterance in the turn.
 
     Several frames may arrive for one input. They are handled strictly in arrival
-    order. The first non-empty frame releases a held stream; the rest wait in
-    _response_queue for the game's `request` polls, one per poll. An EMPTY frame
-    releases a held stream too, so a sender must not follow real frames with a
-    trailing empty one: it would release the next input's held stream early.
+    order; the first one with a line rides the held stream and the rest wait in
+    _response_queue for the game's `request` polls, one per poll.
     """
-    if not turn.responses:
-        logger.debug("Empty turn response from Progeny")
-        _response_ready.set()  # Unblock stream handler — empty is still an answer
-        return
+    await _accept_turn(turn, answers_input=True)
 
+
+async def _handle_unsolicited(turn: TurnResponse) -> None:
+    """Callback for an `unsolicited` frame: a line Progeny generated on its own.
+
+    Queued for the game like any other and tracked by the speech ledger, but it answers no input,
+    so it never releases a held stream (and the game only polls once that stream has returned).
+    """
+    await _accept_turn(turn, answers_input=False)
+
+
+async def _accept_turn(turn: TurnResponse, answers_input: bool) -> None:
     try:
-        await _resolve_utterance_keys(turn)
+        if turn.responses:
+            await _resolve_utterance_keys(turn)
 
-        response_dicts = [r.model_dump() for r in turn.responses]
+            response_dicts = [r.model_dump() for r in turn.responses]
 
-        wire_output = format_turn_response(response_dicts)
-        if wire_output:
-            _response_queue.append(wire_output)
-            logger.info("Turn response queued (%d agents, %d chars):\n%s",
-                        len(turn.responses), len(wire_output), wire_output)
+            wire_output = format_turn_response(response_dicts)
+            if wire_output:
+                wire = WireText(wire_output)
+                wire.answers = turn.tick_id if answers_input else None
+                wire.lines = tuple(
+                    LineInfo(turn_id=turn.turn_id, agent_id=r["agent_id"], text=r["utterance"],
+                             utterance_key=r.get("utterance_key"))
+                    for r in response_dicts if r.get("utterance")
+                )
+                _response_queue.append(wire)
+                logger.info("Turn response queued (%d agents, %d chars%s):\n%s",
+                            len(turn.responses), len(wire_output),
+                            "" if answers_input else ", unsolicited", wire_output)
 
-        # Falcon-owned TTS per Living Doc "TTS — NPC Voice Output", now off the delivery
-        # path. Resolve each agent's voicetype from the tick accumulator (populated by
-        # SKVA's /vsx.php POSTs at session init) for the diagnostic WAV names. Failures
-        # are non-fatal: the text line has already been queued.
-        voicetypes: dict[str, str] = {}
-        if _tick_accumulator is not None:
-            for r in response_dicts:
-                agent = r.get("agent_id")
-                if not agent:
-                    continue
-                vt = _tick_accumulator.get_voicetype(agent)
-                if vt:
-                    voicetypes[agent] = vt
-        _start_tts(response_dicts, voicetypes)
+            # Falcon-owned TTS per Living Doc "TTS - NPC Voice Output", now off the delivery
+            # path. Resolve each agent's voicetype from the tick accumulator (populated by
+            # SKVA's /vsx.php POSTs at session init) for the diagnostic WAV names. Failures
+            # are non-fatal: the text line has already been queued.
+            voicetypes: dict[str, str] = {}
+            if _tick_accumulator is not None:
+                for r in response_dicts:
+                    agent = r.get("agent_id")
+                    if not agent:
+                        continue
+                    vt = _tick_accumulator.get_voicetype(agent)
+                    if vt:
+                        voicetypes[agent] = vt
+            _start_tts(response_dicts, voicetypes, turn.turn_id)
+        else:
+            logger.debug("Empty turn response from Progeny (final=%s)", turn.final)
     except Exception:
         logger.exception("Failed to handle turn response")
     finally:
-        _response_ready.set()  # Always unblock, even on error
+        if answers_input and (turn.responses or turn.final):
+            _release_tick(turn.tick_id)  # Always unblock, even on error
 
 
-def _start_tts(response_dicts: list[dict], voicetypes: dict[str, str]) -> None:
+def _start_tts(response_dicts: list[dict], voicetypes: dict[str, str], turn_id: Optional[UUID] = None) -> None:
     """Synthesize a turn's lines in the background (never blocks delivery of the text)."""
     if not any(r.get("utterance") for r in response_dicts):
         return
-    task = asyncio.create_task(_synthesize_turn(response_dicts, voicetypes), name="falcon_tts")
+    task = asyncio.create_task(_synthesize_turn(response_dicts, voicetypes, turn_id), name="falcon_tts")
     _tts_tasks.add(task)
     task.add_done_callback(_tts_tasks.discard)
 
 
-async def _synthesize_turn(response_dicts: list[dict], voicetypes: dict[str, str]) -> None:
+def _wav_seconds(path: str) -> Optional[float]:
+    """Duration of a WAV from its header, or None if it cannot be read."""
+    try:
+        with wave.open(path, "rb") as wf:
+            rate = wf.getframerate()
+            return wf.getnframes() / rate if rate else None
+    except (wave.Error, OSError, EOFError):
+        return None
+
+
+async def _synthesize_turn(response_dicts: list[dict], voicetypes: dict[str, str],
+                           turn_id: Optional[UUID] = None) -> None:
     """Run xVASynth for one turn. Turns queue on _tts_lock (one voice model is loaded at a time)."""
     async with _tts_lock:
         t_synth = time.perf_counter()
@@ -545,10 +670,46 @@ async def _synthesize_turn(response_dicts: list[dict], voicetypes: dict[str, str
                 "TTS turn complete: %d/%d agents synthesized in %.0fms (voicetypes resolved=%d)",
                 ok_count, len(tts_results), tts_elapsed_ms, len(voicetypes),
             )
+            if turn_id is not None:
+                # A real duration beats the characters-per-second estimate, if the line has not
+                # finished by now (the ledger ignores lines it has already settled).
+                for agent_id, path in tts_results.items():
+                    seconds = _wav_seconds(path) if path else None
+                    if seconds:
+                        _ledger.set_wav_seconds(turn_id, agent_id, seconds)
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("TTS synthesis raised — the text line was already delivered")
+            logger.exception("TTS synthesis raised - the text line was already delivered")
+
+
+# ---------------------------------------------------------------------------
+# Speech ledger -> Progeny (settlement and floor frames)
+# ---------------------------------------------------------------------------
+
+async def _ledger_loop() -> None:
+    """Every fraction of a second: settle lines whose estimated end has passed, tell Progeny."""
+    while True:
+        await asyncio.sleep(_LEDGER_POLL_SECONDS)
+        try:
+            await _pump_ledger()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Speech ledger pump failed")
+
+
+async def _pump_ledger() -> None:
+    """Send the ledger's settlements and floor changes. After a (re)connect, announce the floor again."""
+    global _announced_connection
+    settlements, floor_changes = _ledger.poll()
+    if progeny_protocol.connect_count != _announced_connection and progeny_protocol._ws is not None:
+        _announced_connection = progeny_protocol.connect_count
+        floor_changes = [_ledger.floor()]  # the current state supersedes any older change
+    for settlement in settlements:
+        await progeny_protocol.send_frame("settlement", settlement.model_dump(mode="json"))
+    for change in floor_changes:
+        await progeny_protocol.send_frame("floor", change.model_dump(mode="json"))
 
 
 async def _resolve_utterance_keys(turn: TurnResponse) -> None:
@@ -580,12 +741,23 @@ async def _resolve_utterance_keys(turn: TurnResponse) -> None:
 # Response queue management
 # ---------------------------------------------------------------------------
 
-def _dequeue_response() -> Response:
-    """Dequeue the next pending response for SKSE, or return empty."""
+def _dequeue_response(prefer: Optional[UUID] = None) -> Response:
+    """Dequeue the next pending response for SKSE, or return empty.
+
+    `prefer` is a tick id: the oldest entry that answers that tick goes first, else the oldest entry.
+    """
     if _response_queue:
-        wire_text = _response_queue.popleft()
+        index = 0
+        if prefer is not None:
+            index = next((i for i, w in enumerate(_response_queue)
+                          if getattr(w, "answers", None) == prefer), 0)
+        wire_text = _response_queue[index]
+        del _response_queue[index]
         logger.debug("Dequeuing response (%d chars, %d remaining)",
                      len(wire_text), len(_response_queue))
+        lines = getattr(wire_text, "lines", ())
+        if lines:
+            _ledger.deliver(list(lines))  # the game has the text now: it is (estimated to be) speaking
         return Response(content=wire_text, media_type="text/plain")
     return _empty()
 

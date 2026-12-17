@@ -1,41 +1,89 @@
-"""How Falcon hands Progeny's turn_response frames to the game (falcon/api/routes.py).
+"""How Falcon hands Progeny's frames to the game (falcon/api/routes.py).
 
-Covers Progeny's request H (2026-12-17): the wire text is queued before TTS, several frames for one
-input are handled in order, and a held stream is never lost to a reply that arrives early.
+Covers Progeny's requests C and H: the wire text is queued before TTS, several frames for one input
+are handled in order, a held input stream is released by the answer to ITS tick (and only then),
+unsolicited lines never release one, and the speech ledger is fed from what the game actually takes.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import urllib.parse
+import wave
 from uuid import uuid4
 
 import pytest
 from starlette.requests import Request
 
 from falcon.api import routes
+from falcon.src import progeny_protocol
+from falcon.src.speech_ledger import SpeechLedger
+from falcon.src.tick_accumulator import TickAccumulator
 from shared.schemas import AgentResponse, TurnResponse
+
+
+class Link:
+    """Stands in for the Progeny WebSocket: records what Falcon sends, and can answer ticks."""
+
+    def __init__(self) -> None:
+        self.ticks = []
+        self.frames: list[tuple[str, dict]] = []
+        self.connected = True
+        self.on_tick = None  # async callable(package) run inside send_tick, i.e. an instant reply
+
+    async def send_tick(self, package):
+        if not self.connected:
+            return False
+        self.ticks.append(package)
+        if self.on_tick is not None:
+            await self.on_tick(package)
+        return True
+
+    async def send_frame(self, frame_type, data):
+        if not self.connected:
+            return False
+        self.frames.append((frame_type, data))
+        return True
 
 
 @pytest.fixture(autouse=True)
 def fresh_state(monkeypatch):
-    """Module state in routes.py is global; give every test its own, and no Qdrant."""
-    monkeypatch.setattr(routes, "_response_ready", asyncio.Event())
+    """Module state in routes.py is global; give every test its own, and no Qdrant, no real link."""
+    link = Link()
     monkeypatch.setattr(routes, "_tts_lock", asyncio.Lock(), raising=False)
     monkeypatch.setattr(routes, "_tick_accumulator", None)
+    monkeypatch.setattr(routes, "_waiters", [])
+    monkeypatch.setattr(routes, "_ledger", SpeechLedger())
+    monkeypatch.setattr(routes, "_SPEECH_SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(progeny_protocol, "send_tick", link.send_tick)
+    monkeypatch.setattr(progeny_protocol, "send_frame", link.send_frame)
 
     async def no_keys(turn):  # utterances are inline in these tests
         return None
 
     monkeypatch.setattr(routes, "_resolve_utterance_keys", no_keys)
     routes._response_queue.clear()
-    yield
+    yield link
     routes._response_queue.clear()
 
 
-def _turn(*agents: str) -> TurnResponse:
+@pytest.fixture
+def link(fresh_state) -> Link:
+    return fresh_state
+
+
+@pytest.fixture
+def accumulator(monkeypatch):
+    """The real TickAccumulator wired to routes._process_tick, as in production."""
+    acc = TickAccumulator(interval_seconds=60.0, on_package=routes._process_tick)
+    monkeypatch.setattr(routes, "_tick_accumulator", acc)
+    return acc
+
+
+def _turn(*agents: str, tick_id=None, final=True) -> TurnResponse:
     return TurnResponse(
-        tick_id=uuid4(),
+        tick_id=tick_id or uuid4(),
+        final=final,
         responses=[AgentResponse(agent_id=a, utterance=f"{a} speaks.") for a in agents],
     )
 
@@ -58,6 +106,31 @@ def quiet_tts(monkeypatch):
     monkeypatch.setattr(routes.tts_service, "synthesize_responses", synth)
 
 
+def _wire_request(line: str, path: str = "/streamv2.php") -> Request:
+    data = urllib.parse.quote(base64.b64encode(line.encode()).decode(), safe="")
+    scope = {
+        "type": "http", "method": "GET", "path": path, "raw_path": path.encode(),
+        "query_string": f"DATA={data}".encode(), "headers": [], "scheme": "http",
+        "server": ("falcon", 8000), "client": ("127.0.0.1", 1),
+    }
+    return Request(scope)
+
+
+def _stream_request(text: str = "Hello there") -> Request:
+    return _wire_request(f"ginputtext|1|2|{text}")
+
+
+async def _held(link, accumulator, text="Hello there"):
+    """Start a player-input stream and wait until its tick has gone out; returns (task, tick)."""
+    task = asyncio.create_task(routes.comm_endpoint_catchall(_stream_request(text)))
+    for _ in range(100):
+        if link.ticks:
+            break
+        await asyncio.sleep(0.01)
+    assert link.ticks, "the input's tick never left"
+    return task, link.ticks[-1]
+
+
 # ---------------------------------------------------------------------------
 # H(1): the wire text does not wait for synthesis
 # ---------------------------------------------------------------------------
@@ -76,7 +149,6 @@ class TestTtsIsOffTheDeliveryPath:
         await asyncio.wait_for(routes._handle_turn_response(_turn("Lydia")), 1.0)
 
         assert len(routes._response_queue) == 1 and "Lydia" in routes._response_queue[0]
-        assert routes._response_ready.is_set()
         await asyncio.wait_for(started.wait(), 1.0)  # synthesis really is running, in the background
         assert not all(t.done() for t in routes._tts_tasks)
         gate.set()
@@ -136,7 +208,7 @@ class TestTtsIsOffTheDeliveryPath:
 
 
 # ---------------------------------------------------------------------------
-# H(2): several frames for one input
+# Several frames for one input
 # ---------------------------------------------------------------------------
 
 class TestSeveralFramesPerInput:
@@ -154,80 +226,232 @@ class TestSeveralFramesPerInput:
         assert text.index("Lydia") < text.index("Belethor")
         assert _poll() == ""
 
-    async def test_an_empty_frame_releases_a_held_stream(self, quiet_tts):
-        await routes._handle_turn_response(TurnResponse(tick_id=uuid4()))
-        assert routes._response_ready.is_set() and _poll() == ""
-
 
 # ---------------------------------------------------------------------------
-# The held stream: a reply that beats the handler to the wait is not lost
+# The held stream: released by the answer to its own tick
 # ---------------------------------------------------------------------------
-
-class FakeAccumulator:
-    """Just enough of TickAccumulator for the stream handler; `reply_during` says when Progeny answers."""
-
-    def __init__(self, reply_during: str, frames):
-        self._reply_during = reply_during
-        self._frames = frames
-        self.pushed = []
-
-    async def _reply(self):
-        for turn in self._frames:
-            await routes._handle_turn_response(turn)
-
-    async def push(self, event):
-        self.pushed.append(event)
-        if self._reply_during == "push":
-            await self._reply()
-
-    async def wait_for_player_speech(self, text, timeout=0.25):
-        if self._reply_during == "settle":
-            await self._reply()  # the timer tick shipped the input while it waited for the `_speech`
-        return False
-
-    async def force_tick(self):
-        if self._reply_during == "force_tick":
-            await self._reply()
-
-    def get_voicetype(self, name):
-        return None
-
-
-def _wire_request(line: str, path: str = "/streamv2.php") -> Request:
-    data = urllib.parse.quote(base64.b64encode(line.encode()).decode(), safe="")
-    scope = {
-        "type": "http", "method": "GET", "path": path, "raw_path": path.encode(),
-        "query_string": f"DATA={data}".encode(), "headers": [], "scheme": "http",
-        "server": ("falcon", 8000), "client": ("127.0.0.1", 1),
-    }
-    return Request(scope)
-
-
-def _stream_request(line: str = "ginputtext|1|2|Hello there") -> Request:
-    return _wire_request(line)
-
 
 class TestHeldStream:
-    @pytest.mark.parametrize("when", ["push", "settle", "force_tick"])
-    async def test_an_instant_empty_reply_releases_the_stream(self, monkeypatch, quiet_tts, when):
-        """A turn with nobody to answer comes back in milliseconds; it must not be wiped by a late clear()."""
-        monkeypatch.setattr(routes, "_tick_accumulator", FakeAccumulator(when, [TurnResponse(tick_id=uuid4())]))
+    async def test_the_tick_carrying_the_input_is_bound_to_its_waiter(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        assert [w.tick_id for w in routes._waiters] == [tick.tick_id]  # identity survives pydantic
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id))
+        assert b"Lydia" in (await asyncio.wait_for(task, 1.0)).body
+
+    async def test_an_instant_empty_reply_releases_the_stream(self, link, accumulator, quiet_tts):
+        """A turn with nobody to answer comes back in milliseconds, before the handler waits."""
+        async def reply(package):
+            await routes._handle_turn_response(TurnResponse(tick_id=package.tick_id))
+
+        link.on_tick = reply
         response = await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
         assert response.body == b""
 
-    @pytest.mark.parametrize("when", ["push", "settle", "force_tick"])
-    async def test_an_instant_reply_with_a_line_is_returned_on_the_stream(self, monkeypatch, quiet_tts, when):
-        monkeypatch.setattr(routes, "_tick_accumulator", FakeAccumulator(when, [_turn("Lydia")]))
+    async def test_an_instant_reply_with_a_line_is_returned_on_the_stream(self, link, accumulator, quiet_tts):
+        async def reply(package):
+            await routes._handle_turn_response(_turn("Lydia", tick_id=package.tick_id))
+
+        link.on_tick = reply
         response = await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
         assert b"Lydia" in response.body
 
-    async def test_the_first_frame_rides_the_stream_and_later_frames_wait_for_polls(self, monkeypatch, quiet_tts):
-        frames = [_turn("Lydia"), _turn("Belethor"), _turn("Ysolda")]
-        monkeypatch.setattr(routes, "_tick_accumulator", FakeAccumulator("force_tick", frames))
+    async def test_the_timer_may_ship_the_input_during_the_speech_settle_wait(
+            self, link, accumulator, quiet_tts, monkeypatch):
+        async def reply(package):
+            await routes._handle_turn_response(_turn("Lydia", tick_id=package.tick_id))
+
+        link.on_tick = reply
+
+        async def timer_fires_first(text, timeout=0.25):
+            await accumulator.force_tick()  # what the timer loop would do
+            return False
+
+        monkeypatch.setattr(accumulator, "wait_for_player_speech", timer_fires_first)
         response = await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
+        assert b"Lydia" in response.body and len(link.ticks) == 1
+
+    async def test_the_first_frame_with_a_line_rides_the_stream_and_the_rest_wait_for_polls(
+            self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        for name in ("Lydia", "Belethor", "Ysolda"):
+            await routes._handle_turn_response(_turn(name, tick_id=tick.tick_id, final=name == "Ysolda"))
+        response = await asyncio.wait_for(task, 1.0)
         assert b"Lydia" in response.body and b"Belethor" not in response.body
         assert "Belethor" in _poll() and "Ysolda" in _poll() and _poll() == ""
 
+    async def test_an_empty_frame_that_says_more_is_coming_does_not_release(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_turn_response(TurnResponse(tick_id=tick.tick_id, final=False))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id))
+        assert b"Lydia" in (await asyncio.wait_for(task, 1.0)).body
+
+    async def test_a_trailing_final_frame_after_the_lines_disturbs_nothing(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id, final=False))
+        # the line already released it; a trailing final frame must not disturb the queue
+        assert b"Lydia" in (await asyncio.wait_for(task, 1.0)).body
+        await routes._handle_turn_response(TurnResponse(tick_id=tick.tick_id))
+        assert _poll() == ""
+
+    async def test_a_frame_for_another_tick_does_not_release_it(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_turn_response(_turn("Belethor", tick_id=uuid4()))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id))
+        response = await asyncio.wait_for(task, 1.0)
+        assert b"Lydia" in response.body  # its own answer, although the other frame was queued first
+
+    async def test_two_held_inputs_are_released_by_their_own_ticks(self, link, accumulator, quiet_tts):
+        first, tick1 = await _held(link, accumulator, "one")
+        second_task = asyncio.create_task(routes.comm_endpoint_catchall(_stream_request("two")))
+        for _ in range(100):
+            if len(link.ticks) == 2:
+                break
+            await asyncio.sleep(0.01)
+        tick2 = link.ticks[1]
+        await routes._handle_turn_response(_turn("Belethor", tick_id=tick2.tick_id))
+        assert b"Belethor" in (await asyncio.wait_for(second_task, 1.0)).body
+        assert not first.done()
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick1.tick_id))
+        assert b"Lydia" in (await asyncio.wait_for(first, 1.0)).body
+
+    async def test_a_tick_that_could_not_be_sent_does_not_hold_the_stream(self, link, accumulator):
+        link.connected = False
+        response = await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
+        assert response.body == b""
+
+    async def test_losing_the_link_releases_held_streams(self, link, accumulator):
+        task, _ = await _held(link, accumulator)
+        await routes._handle_disconnect()
+        assert (await asyncio.wait_for(task, 1.0)).body == b""
+        assert routes._waiters == []
+
+
+# ---------------------------------------------------------------------------
+# Unsolicited lines
+# ---------------------------------------------------------------------------
+
+class TestUnsolicited:
+    async def test_an_unsolicited_line_is_queued_but_releases_nothing(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_unsolicited(_turn("Hulda", tick_id=uuid4()))
+        await asyncio.sleep(0.05)
+        assert not task.done() and len(routes._response_queue) == 1
+
+    async def test_even_one_that_carries_the_held_tick_id_releases_nothing(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_unsolicited(_turn("Hulda", tick_id=tick.tick_id))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+
+    async def test_the_answer_is_returned_before_an_older_unsolicited_line(self, link, accumulator, quiet_tts):
+        task, tick = await _held(link, accumulator)
+        await routes._handle_unsolicited(_turn("Hulda"))
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id))
+        assert b"Lydia" in (await asyncio.wait_for(task, 1.0)).body
+        assert "Hulda" in _poll()  # still there for the next poll
+
+    async def test_with_no_held_stream_it_waits_for_the_games_poll(self, quiet_tts):
+        await routes._handle_unsolicited(_turn("Hulda"))
+        assert "Hulda" in _poll() and _poll() == ""
+
+
+# ---------------------------------------------------------------------------
+# The speech ledger and its frames
+# ---------------------------------------------------------------------------
+
+class TestLedgerHandOff:
+    async def test_lines_enter_the_ledger_only_when_the_game_takes_them(self, quiet_tts):
+        await routes._handle_turn_response(_turn("Lydia"))
+        assert routes._ledger.floor_free  # queued, not yet delivered
+        _poll()
+        assert not routes._ledger.floor_free and routes._ledger.pending_count == 1
+
+    async def test_just_say_lines_are_not_tracked(self):
+        await routes.comm_endpoint(_wire_request("just_say|0|0|Lydia|command|FreeRoam", "/comm.php"))
+        _poll()
+        assert routes._ledger.floor_free
+
+    async def test_a_player_input_cuts_off_the_line_that_is_playing(self, link, accumulator, quiet_tts):
+        await routes._handle_turn_response(_turn("Lydia"))
+        _poll()
+        assert not routes._ledger.floor_free
+
+        async def reply(package):
+            await routes._handle_turn_response(TurnResponse(tick_id=package.tick_id))
+
+        link.on_tick = reply
+        await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
+        settlements, floor = routes._ledger.poll()
+        assert [s.status for s in settlements] == ["cut_off"] and floor[-1].free
+
+    async def test_a_wav_duration_reaches_the_ledger(self, monkeypatch, tmp_path):
+        path = tmp_path / "line.wav"
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(8000)
+            wf.writeframes(b"\x00\x00" * 8000 * 3)  # 3 seconds
+        delivered = asyncio.Event()
+
+        async def synth(responses, voicetypes=None):
+            await delivered.wait()  # in production the game polls while xVASynth is still working
+            return {"Lydia": str(path)}
+
+        monkeypatch.setattr(routes.tts_service, "synthesize_responses", synth)
+        await routes._handle_turn_response(_turn("Lydia"))
+        _poll()
+        delivered.set()
+        await _finish_tts()
+        assert routes._ledger._pending[0].basis == "wav"
+
+    def test_wav_seconds_reads_the_header_and_survives_a_bad_file(self, tmp_path):
+        bad = tmp_path / "bad.wav"
+        bad.write_bytes(b"not a wav")
+        assert routes._wav_seconds(str(bad)) is None
+        assert routes._wav_seconds(str(tmp_path / "missing.wav")) is None
+
+
+class TestLedgerFrames:
+    async def test_floor_and_settlement_frames_go_to_progeny(self, link, monkeypatch, quiet_tts):
+        monkeypatch.setattr(progeny_protocol, "_ws", object())
+        monkeypatch.setattr(progeny_protocol, "connect_count", 0)
+        monkeypatch.setattr(routes, "_announced_connection", 0)
+        await routes._handle_turn_response(_turn("Lydia"))
+        _poll()
+        await routes._pump_ledger()
+        assert [(t, d["free"]) for t, d in link.frames] == [("floor", False)]
+        routes._ledger.player_spoke()
+        await routes._pump_ledger()
+        kinds = [t for t, _ in link.frames]
+        assert kinds == ["floor", "settlement", "floor"]
+        assert link.frames[1][1]["status"] == "cut_off" and link.frames[1][1]["agent_id"] == "Lydia"
+        assert link.frames[2][1]["free"] is True
+
+    async def test_the_floor_is_announced_again_after_a_reconnect(self, link, monkeypatch):
+        monkeypatch.setattr(progeny_protocol, "_ws", object())
+        monkeypatch.setattr(progeny_protocol, "connect_count", 3)
+        monkeypatch.setattr(routes, "_announced_connection", 2)
+        await routes._pump_ledger()
+        assert [(t, d["free"], d["reason"]) for t, d in link.frames] == [("floor", True, "current")]
+        await routes._pump_ledger()
+        assert len(link.frames) == 1  # once per connection
+
+    async def test_a_session_reset_forgets_pending_lines(self, quiet_tts):
+        await routes._handle_turn_response(_turn("Lydia"))
+        _poll()
+        await routes.comm_endpoint(_wire_request("init|0|0|1.0", "/comm.php"))
+        assert routes._ledger.floor_free and routes._ledger.pending_count == 0
+
+
+# ---------------------------------------------------------------------------
+# The in-game command probe
+# ---------------------------------------------------------------------------
+
+class TestJustSay:
     async def test_just_say_injects_a_wire_line_for_the_next_poll(self):
         """The in-game command probe (papyrus/MMKSetBehavior.psc header): no Progeny needed."""
         sent = await routes.comm_endpoint(_wire_request("just_say|0|0|Lydia|command|FreeRoam\r\n", "/comm.php"))
@@ -236,12 +460,3 @@ class TestHeldStream:
         assert polled.body == b"Lydia|command|FreeRoam\r\n"
         again = await routes.comm_endpoint(_wire_request("request|0|0|", "/comm.php"))
         assert again.body == b""
-
-    async def test_a_reply_that_arrives_later_still_releases_the_stream(self, monkeypatch, quiet_tts):
-        monkeypatch.setattr(routes, "_tick_accumulator", FakeAccumulator("never", []))
-        waiter = asyncio.create_task(routes.comm_endpoint_catchall(_stream_request()))
-        await asyncio.sleep(0.05)
-        assert not waiter.done()  # held
-        await routes._handle_turn_response(_turn("Lydia"))
-        response = await asyncio.wait_for(waiter, 1.0)
-        assert b"Lydia" in response.body

@@ -7,6 +7,27 @@
 ;   NPCName|command|PlaySong@<request>         start a bard performance
 ;   NPCName|command|StopSong                   end it
 ;   NPCName|command|FreeRoam                   end AIAgent's Follow/Wait/MoveTo/Seat/Travel orders
+;   NPCName|command|SceneWatch@on|off          start or stop the scene poller (below); the NPC name is ignored
+;
+; Scene poller: every SCENE_INTERVAL seconds the quest reports where the player and the nearest
+; CHIM agents are, so Falcon can hand Progeny real geometry (who faces whom, who stands how far
+; away, who has a weapon out). It sends one `setconf` with the key `mmk_scene`, a transport CHIM
+; itself uses, through AIAgentFunctions.logMessage("mmk_scene@<payload>", "setconf"). Falcon keeps the
+; latest report as data; it never becomes an event or prompt text. Payload, version 1 (whole game
+; units and degrees; `;` between records, `~` between fields):
+;
+;   S~1~<radius>
+;   P~x~y~z~yaw~<name of the actor under the crosshair, or empty>
+;   N~name~x~y~z~yaw~heading~playerHeading~distance~flags~rightHand~leftHand      (up to SCENE_MAX_NPCS, nearest first)
+;
+;   yaw           Actor.GetAngleZ(). Which compass direction zero is: unverified.
+;   heading       the NPC's GetHeadingAngle toward the player: -180..180, 0 = the NPC's body faces the player
+;   playerHeading the player's GetHeadingAngle toward the NPC: 0 = the player faces the NPC
+;   flags         D weapon drawn, C in combat, S in a scene, F in the vanilla follower faction
+;
+; The poller starts by itself in a new game (OnInit) and on the first command this quest receives;
+; the on/off state is saved with the game. It sends nothing while no agent is near (one empty report
+; when the last one leaves). No camera yaw: this Papyrus stack has no call for it.
 ;
 ; The CHIM DLL receives these and fires CHIM_CommandReceived with:
 ;   npcname   = "Lydia"
@@ -76,6 +97,10 @@
 ; In-game test (look for the "[MMK]" notifications; Papyrus traces need
 ; bEnableLogging=1 in Skyrim.ini)
 ; ---------------------------------------------------------------------------
+;   0. Scene poller: stand near an NPC CHIM has registered (a follower is fine), then inject
+;      `SceneWatch@on` the way step 1 injects PlaySong (any NPC name). Falcon's /health shows
+;      "scene_age_s" (a few seconds, never None) and its log, at DEBUG, the parsed snapshot.
+;      Walk away from everyone: scene_age_s climbs, and Falcon drops the snapshot after 60 s.
 ;   1. Dispatch: with a bard standing near you, have the LLM send NPC|command|PlaySong@Lute,
 ;      or inject the line yourself (Falcon queues a `just_say` payload verbatim and the game
 ;      picks it up on its next `request` poll; no Progeny needed). PowerShell, Falcon on :8000:
@@ -98,7 +123,7 @@
 ;   Edit CHIM's AIAgentPapyrusFunctions.psc, event CommandManager, after the existing
 ;   "IntCmd" elseif, to forward the commands to this quest's HandleCommand function:
 ;
-;     elseif (command == "SetBehavior" || command == "PlaySong" || command == "StopSong" || command == "FreeRoam")
+;     elseif (command == "SetBehavior" || command == "PlaySong" || command == "StopSong" || command == "FreeRoam" || command == "SceneWatch")
 ;         MMKSetBehavior mmk = Game.GetFormFromFile(<quest formid>, "MMKSetBehavior.esp") as MMKSetBehavior
 ;         if mmk
 ;             mmk.HandleCommand(npcname, command, parameter)
@@ -126,6 +151,11 @@ float Property B_VERIFY_SECONDS   = 4.0   AutoReadOnly
 float Property A_VERIFY_SECONDS   = 12.0  AutoReadOnly
 float Property PERFORM_MAX_SECONDS = 900.0 AutoReadOnly
 
+; Scene poller
+float Property SCENE_INTERVAL = 2.0    AutoReadOnly   ; seconds between reports
+float Property SCENE_RADIUS   = 3000.0 AutoReadOnly   ; game units (about 43 m) around the player
+int   Property SCENE_MAX_NPCS = 12     AutoReadOnly   ; nearest first; keeps the report well under a URL limit
+
 ; StorageUtil keys (per-NPC saved rank, and a global list of NPCs currently swapped out)
 String Property KEY_RANK = "MMK_SongFollowerRank" AutoReadOnly
 String Property KEY_LIST = "MMK_SongSwappedNpcs"  AutoReadOnly
@@ -141,6 +171,14 @@ int    perfSong = 0
 bool   perfSwapped = false
 float  phaseStart = 0.0
 
+; One update timer serves both the song state machine and the scene poll (see ArmTimer).
+; Due times are real-time seconds; 0 = nothing scheduled.
+float perfDue = 0.0
+float sceneDue = 0.0
+bool  sceneOn = false
+bool  sceneInit = false      ; the poller has been started once (so a later "off" is respected)
+int   lastSceneCount = 0
+
 ; ---------------------------------------------------------------------------
 ; Registration and dispatch
 ; ---------------------------------------------------------------------------
@@ -150,6 +188,7 @@ Event OnInit()
     ; for commands it processes. Register once — persists across saves.
     RegisterForModEvent("CHIM_CommandReceived", "OnCHIMCommand")
     Debug.Trace("[MMK] command handler registered for CHIM_CommandReceived")
+    EnsureSceneWatch()
 EndEvent
 
 ; Receives: npcname="Lydia", command="SetBehavior", parameter="Aggression@2"
@@ -159,7 +198,11 @@ EndEvent
 
 ; Also callable directly (see the Fallback section in the header).
 Function HandleCommand(String npcname, String command, String parameter)
-    if command == "SetBehavior"
+    ; An install that predates the poller never runs OnInit again, so the first command starts it.
+    EnsureSceneWatch()
+    if command == "SceneWatch"
+        SetSceneWatch(parameter != "off")
+    elseif command == "SetBehavior"
         ApplySetBehavior(npcname, parameter)
     elseif command == "PlaySong"
         Debug.Trace("[MMK] PlaySong received: <" + npcname + "> <" + parameter + ">")
@@ -333,14 +376,14 @@ Function StartPerformance(String npcname, String request)
         bs.RegisterLocationOwner(npc)
         bs.PlayChosenSong(direct)
         phase = PHASE_B_VERIFY
-        RegisterForSingleUpdate(1.0)
+        SchedulePerf(1.0)
     else
         ; Not a follower: the sanctioned path.
         Debug.Trace("[MMK] PlaySong: " + npcname + " - PlaySongRequest (" + perfInstrument + ", song " + perfSong + ")")
         bs.PlaySongRequest(npc, perfInstrument, false, PlayableSong(bs, npc, perfSong))
         perfSwapped = false
         phase = PHASE_A_VERIFY
-        RegisterForSingleUpdate(2.0)
+        SchedulePerf(2.0)
     endif
 EndFunction
 
@@ -361,8 +404,22 @@ Function StopPerformance(String npcname)
     RestoreStrandedFollowers()
 EndFunction
 
-; Drives the state machine: verify the song started, then watch for its end.
+; The quest's one update timer. It runs whatever is due: the scene poll, the song state machine.
 Event OnUpdate()
+    float now = Utility.GetCurrentRealTime()
+    if sceneOn && Due(sceneDue, now)
+        PollScene()
+        sceneDue = Utility.GetCurrentRealTime() + SCENE_INTERVAL
+    endif
+    if phase != PHASE_IDLE && Due(perfDue, now)
+        perfDue = 0.0
+        PerformanceStep()
+    endif
+    ArmTimer()
+EndEvent
+
+; Drives the song state machine: verify the song started, then watch for its end.
+Function PerformanceStep()
     if phase == PHASE_IDLE
         return
     endif
@@ -391,9 +448,9 @@ Event OnUpdate()
             bs.PlaySongRequest(perfNpc, perfInstrument, false, PlayableSong(bs, perfNpc, perfSong))
             phase = PHASE_A_VERIFY
             phaseStart = Utility.GetCurrentRealTime()
-            RegisterForSingleUpdate(2.0)
+            SchedulePerf(2.0)
         else
-            RegisterForSingleUpdate(1.0)
+            SchedulePerf(1.0)
         endif
 
     elseif phase == PHASE_A_VERIFY
@@ -412,7 +469,7 @@ Event OnUpdate()
             Report(perfNpc, npcName + " tried to play music but could not")
             ResetPhase()
         else
-            RegisterForSingleUpdate(1.0)
+            SchedulePerf(1.0)
         endif
 
     elseif phase == PHASE_PERFORMING
@@ -423,10 +480,10 @@ Event OnUpdate()
         elseif elapsed > PERFORM_MAX_SECONDS
             ResetPhase()
         else
-            RegisterForSingleUpdate(3.0)
+            SchedulePerf(3.0)
         endif
     endif
-EndEvent
+EndFunction
 
 Function EnterPerforming(String npcName, String how)
     Debug.Trace("[MMK] PlaySong: " + npcName + " is performing (" + how + ")")
@@ -434,12 +491,12 @@ Function EnterPerforming(String npcName, String how)
     Report(perfNpc, npcName + " begins to play " + DescribeRequest())
     phase = PHASE_PERFORMING
     phaseStart = Utility.GetCurrentRealTime()
-    RegisterForSingleUpdate(3.0)
+    SchedulePerf(3.0)
 EndFunction
 
 ; Back to idle; restores a swapped follower. Safe to call at any time.
 Function ResetPhase()
-    UnregisterForUpdate()
+    perfDue = 0.0
     if perfNpc
         RestoreFollowerRank(perfNpc)
     endif
@@ -448,6 +505,172 @@ Function ResetPhase()
     perfSwapped = false
     perfSong = 0
     perfInstrument = "Any"
+    ArmTimer()  ; the scene poll, if on, keeps the timer
+EndFunction
+
+; ---------------------------------------------------------------------------
+; Shared update timer
+; ---------------------------------------------------------------------------
+
+Function SchedulePerf(float delay)
+    perfDue = Utility.GetCurrentRealTime() + delay
+    ArmTimer()
+EndFunction
+
+; Real time restarts from near zero when a save is loaded, so a due time that is far in the future
+; (nothing here is ever scheduled more than a few seconds ahead) means "it is due now".
+bool Function Due(float due, float now)
+    return due > 0.0 && (now >= due || due - now > 120.0)
+EndFunction
+
+float Function Remaining(float due, float now)
+    float r = due - now
+    if r > 120.0 || r < 0.1
+        return 0.1
+    endif
+    return r
+EndFunction
+
+; Arm the single timer for whichever of the song step and the scene poll is due first.
+Function ArmTimer()
+    float now = Utility.GetCurrentRealTime()
+    float delay = -1.0
+    if phase != PHASE_IDLE && perfDue > 0.0
+        delay = Remaining(perfDue, now)
+    endif
+    if sceneOn && sceneDue > 0.0
+        float d = Remaining(sceneDue, now)
+        if delay < 0.0 || d < delay
+            delay = d
+        endif
+    endif
+    if delay < 0.0
+        UnregisterForUpdate()
+    else
+        RegisterForSingleUpdate(delay)
+    endif
+EndFunction
+
+; ---------------------------------------------------------------------------
+; Scene poller (see the header for the payload)
+; ---------------------------------------------------------------------------
+
+Function EnsureSceneWatch()
+    if !sceneInit
+        SetSceneWatch(true)
+    endif
+EndFunction
+
+Function SetSceneWatch(bool on)
+    sceneInit = true
+    sceneOn = on
+    if on
+        sceneDue = Utility.GetCurrentRealTime() + 0.5
+    else
+        sceneDue = 0.0
+        lastSceneCount = 0
+    endif
+    Debug.Trace("[MMK] scene watch " + on)
+    Debug.Notification("[MMK] scene watch " + on)
+    ArmTimer()
+EndFunction
+
+String Function CrosshairName()
+    Actor target = Game.GetCurrentCrosshairRef() as Actor
+    if target
+        return target.GetDisplayName()
+    endif
+    return ""
+EndFunction
+
+String Function HandName(Actor a, bool left)
+    Weapon w = a.GetEquippedWeapon(left)
+    if w
+        return w.GetName()
+    endif
+    return ""
+EndFunction
+
+String Function SceneRecord(Actor a, Actor player, float distance)
+    String flags = ""
+    if a.IsWeaponDrawn()
+        flags += "D"
+    endif
+    if a.IsInCombat()
+        flags += "C"
+    endif
+    if a.GetCurrentScene()
+        flags += "S"
+    endif
+    if a.IsInFaction(GetFollowerFaction())
+        flags += "F"
+    endif
+    return ";N~" + a.GetDisplayName() + "~" + (a.GetPositionX() as int) + "~" + (a.GetPositionY() as int) \
+        + "~" + (a.GetPositionZ() as int) + "~" + (a.GetAngleZ() as int) \
+        + "~" + (a.GetHeadingAngle(player) as int) + "~" + (player.GetHeadingAngle(a) as int) \
+        + "~" + (distance as int) + "~" + flags + "~" + HandName(a, false) + "~" + HandName(a, true)
+EndFunction
+
+; Report the player and the nearest CHIM agents. Quiet when nobody is near (one empty report as
+; the last agent leaves, so Falcon knows the scene emptied).
+Function PollScene()
+    Actor player = Game.GetPlayer()
+    if !player
+        return
+    endif
+    Actor[] near = AIAgentFunctions.findAllNearbyAgents()
+    int total = 0
+    if near
+        total = near.Length
+    endif
+    if total > 128
+        total = 128
+    endif
+    if total == 0 && lastSceneCount == 0
+        return
+    endif
+
+    float[] dist = new float[128]
+    bool[] used = new bool[128]
+    int i = 0
+    while i < total
+        Actor a = near[i]
+        if a && a != player
+            dist[i] = player.GetDistance(a)
+        else
+            dist[i] = 999999.0
+        endif
+        i += 1
+    endwhile
+
+    String msg = "S~1~" + (SCENE_RADIUS as int)
+    msg += ";P~" + (player.GetPositionX() as int) + "~" + (player.GetPositionY() as int) \
+        + "~" + (player.GetPositionZ() as int) + "~" + (player.GetAngleZ() as int) + "~" + CrosshairName()
+
+    int count = 0
+    bool more = true
+    while more && count < SCENE_MAX_NPCS
+        int best = -1
+        float bestDist = 999999.0
+        i = 0
+        while i < total
+            if !used[i] && dist[i] <= SCENE_RADIUS && dist[i] < bestDist
+                best = i
+                bestDist = dist[i]
+            endif
+            i += 1
+        endwhile
+        if best < 0
+            more = false
+        else
+            used[best] = true
+            msg += SceneRecord(near[best], player, bestDist)
+            count += 1
+        endif
+    endwhile
+
+    AIAgentFunctions.logMessage("mmk_scene@" + msg, "setconf")
+    lastSceneCount = count
 EndFunction
 
 ; ---------------------------------------------------------------------------

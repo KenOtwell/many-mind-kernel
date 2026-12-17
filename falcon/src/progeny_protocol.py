@@ -28,7 +28,11 @@ _ws: Optional[ClientConnection] = None
 _receive_task: Optional[asyncio.Task] = None
 _reconnect_task: Optional[asyncio.Task] = None
 _on_turn_response: Optional[Callable[[TurnResponse], Awaitable[None]]] = None
+_on_unsolicited: Optional[Callable[[TurnResponse], Awaitable[None]]] = None
+_on_disconnect: Optional[Callable[[], Awaitable[None]]] = None
 _closing = False
+# Counts successful connections; the speech-floor loop re-announces its state when it changes.
+connect_count = 0
 
 # Reconnect parameters
 _BASE_BACKOFF = 1.0
@@ -37,27 +41,38 @@ _MAX_BACKOFF = 30.0
 
 async def connect(
     on_turn_response: Callable[[TurnResponse], Awaitable[None]],
+    on_unsolicited: Optional[Callable[[TurnResponse], Awaitable[None]]] = None,
+    on_disconnect: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> None:
     """Establish WebSocket to Progeny and start the receive loop.
 
     Args:
         on_turn_response: async callback invoked when Progeny delivers a
-            completed TurnResponse. Falcon's routes.py provides this to
-            resolve utterance keys, format wire output, and enqueue for SKSE.
+            TurnResponse frame (an answer to a player input). Falcon's routes.py
+            provides this to resolve utterance keys, format wire output, and
+            enqueue for SKSE.
+        on_unsolicited: callback for `unsolicited` frames: a line Progeny
+            generated on its own (nobody spoke to it). Queued for the game like
+            any other, but it never releases a held input stream.
+        on_disconnect: callback run when the link drops, so a player input held
+            open for an answer that can no longer come is released.
     """
-    global _on_turn_response, _closing
+    global _on_turn_response, _on_unsolicited, _on_disconnect, _closing
     _on_turn_response = on_turn_response
+    _on_unsolicited = on_unsolicited
+    _on_disconnect = on_disconnect
     _closing = False
     await _establish_connection()
 
 
 async def _establish_connection() -> None:
     """Open the WebSocket and start the background receive loop."""
-    global _ws, _receive_task
+    global _ws, _receive_task, connect_count
 
     url = settings.progeny.ws_url
     try:
         _ws = await websockets.connect(url, ping_interval=30, ping_timeout=60)
+        connect_count += 1
         logger.info("Connected to Progeny WebSocket at %s", url)
         _receive_task = asyncio.create_task(
             _receive_loop(), name="progeny_ws_receive"
@@ -68,27 +83,34 @@ async def _establish_connection() -> None:
         _schedule_reconnect()
 
 
-async def send_tick(package: TickPackage) -> None:
-    """Send a tick frame to Progeny. Non-blocking, fire-and-forget.
+async def send_frame(frame_type: str, data: dict) -> bool:
+    """Send one JSON frame to Progeny. True if it went out, False if it was dropped.
 
-    If the WebSocket is not connected, the tick is silently dropped
-    (graceful degradation — NPCs continue on engine AI).
+    Frames Falcon sends: `tick` (a TickPackage), `settlement` (a LineSettlement) and `floor`
+    (a FloorState). A dropped frame is not retried: ticks degrade gracefully (NPCs continue on
+    engine AI) and the floor state is re-announced after the next reconnect.
     """
     if _ws is None:
-        logger.debug("Progeny not connected — dropping tick")
-        return
-
-    frame = json.dumps({
-        "type": "tick",
-        "data": package.model_dump(mode="json"),
-    })
+        logger.debug("Progeny not connected - dropping %s frame", frame_type)
+        return False
     try:
-        await _ws.send(frame)
+        await _ws.send(json.dumps({"type": frame_type, "data": data}))
+        return True
     except websockets.exceptions.ConnectionClosed:
-        logger.warning("Progeny WebSocket closed during send — reconnecting")
+        logger.warning("Progeny WebSocket closed during send - reconnecting")
         _schedule_reconnect()
     except Exception:
-        logger.exception("Failed to send tick frame")
+        logger.exception("Failed to send %s frame", frame_type)
+    return False
+
+
+async def send_tick(package: TickPackage) -> bool:
+    """Send a tick frame to Progeny. Non-blocking, fire-and-forget.
+
+    Returns whether it was sent. If the WebSocket is not connected the tick is dropped
+    (graceful degradation: NPCs continue on engine AI), and the caller knows no answer is coming.
+    """
+    return await send_frame("tick", package.model_dump(mode="json"))
 
 
 async def _receive_loop() -> None:
@@ -114,6 +136,14 @@ async def _receive_loop() -> None:
                     except Exception:
                         logger.exception("Error in turn_response callback")
 
+            elif frame_type == "unsolicited":
+                turn = TurnResponse.model_validate(frame["data"])
+                if _on_unsolicited:
+                    try:
+                        await _on_unsolicited(turn)
+                    except Exception:
+                        logger.exception("Error in unsolicited callback")
+
             elif frame_type == "ack":
                 logger.debug(
                     "Progeny ack: tick %s",
@@ -134,6 +164,11 @@ async def _receive_loop() -> None:
         logger.exception("Receive loop error")
     finally:
         _ws = None
+        if _on_disconnect is not None and not _closing:
+            try:
+                await _on_disconnect()
+            except Exception:
+                logger.exception("Error in disconnect callback")
         if not _closing:
             _schedule_reconnect()
 

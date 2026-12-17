@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
-from shared.schemas import TickPackage, TypedEvent
+from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
 from progeny.src.conversation_partner import ConversationPartner, parse_beings, parse_participants
 from progeny.src.fact_pool import NpcBitIndex
 
@@ -195,6 +195,11 @@ class EventAccumulator:
         # The player's own name, as Falcon reports it per tick (TickPackage.player_name). It is never an
         # agent: no buffer, no addressee, no companion. None until Falcon sends it.
         self.player_name: Optional[str] = None
+        # The latest in-game scene poll Falcon stamped on a tick (positions, headings, weapon-drawn,
+        # combat and scene flags, crosshair target), with `age_ms` as of that tick. DATA, never prompt
+        # text: it arrives as TickPackage.scene, not as an event. None when the poller is not running
+        # or its last report was stale. Nothing reads it yet (partner stage 2 and the goal check will).
+        self.scene: Optional[SceneSnapshot] = None
         # NPCs the game lists as in range (latest `infonpc`), {name: far_away}; None = never seen one.
         self._earshot_beings: Optional[dict[str, bool]] = None
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
@@ -228,6 +233,7 @@ class EventAccumulator:
         has_player_input = False
         if package.player_name and package.player_name.strip():
             self.player_name = package.player_name.strip()
+        self.scene = package.scene  # replaced every tick: a missing scene means "no fresh poll"
 
         # Coarse earshot: all active NPCs in loaded cells can hear each other
         self._update_coarse_earshot(package.active_npc_ids)
@@ -716,4 +722,5 @@ class EventAccumulator:
         self._player_speech_since_turn = False
         self._earshot_beings = None
         self._registrations.clear()
+        self.scene = None
         self.partner.clear()
