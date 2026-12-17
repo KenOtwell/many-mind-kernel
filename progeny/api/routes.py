@@ -916,8 +916,36 @@ async def _run_group(
 
     agent_responses = response_expander.expand_response(
         result.content, group.agent_ids, allowed=allowed,
+        one_sentence=_one_sentence_ids(group, turn_context, addressee_id, all_active_npc_ids),
     )
     return agent_responses, result
+
+
+def _one_sentence_ids(group: DispatchGroup, turn_context: TurnContext, addressee_id: Any,
+                      all_active_npc_ids: list[str]) -> frozenset[str]:
+    """The NPCs in this group who may speak only one sentence this turn (Ken's rules, 2026-12-17).
+
+    Bystanders (the player is talking to someone else) get one sentence. So does everyone when the
+    player spoke to a group (nobody in particular) with more than one NPC present: the player learns
+    to name one NPC when they want a longer answer. The addressee may say as much as it likes, and a
+    lone NPC is never limited.
+    """
+    if addressee_id is prompt_formatter.ADDRESSEE_UNRESOLVED:
+        addressee_id = prompt_formatter.resolve_addressee_id(
+            turn_context.player_input, group.agent_ids, _accumulator._speech_earshot)
+    if addressee_id is None:
+        return frozenset(group.agent_ids) if len(all_active_npc_ids) > 1 else frozenset()
+    return frozenset(a for a in group.agent_ids if a != addressee_id)
+
+
+def _addressee_first(responses: list[AgentResponse], addressee_id: str | None) -> list[AgentResponse]:
+    """The same responses with the addressee's first (stable: everyone else keeps their order).
+
+    Nothing changes when nobody in particular was addressed or the addressee has no response.
+    """
+    if addressee_id is None:
+        return responses
+    return sorted(responses, key=lambda r: r.agent_id != addressee_id)
 
 
 def _effector_calls(resp: AgentResponse) -> list[tuple[str, str]]:
@@ -1280,6 +1308,10 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                     group.label,
                     {k: round(v, 3) for k, v in group_certainty.items()},
                 )
+
+    # Falcon turns this list into one wire string in this order, and the game plays it in order:
+    # the NPC the player spoke to goes first, the others keep their roster order.
+    all_responses = _addressee_first(all_responses, turn_addressee)
 
     # Record outputs into dialogue history (behavior adoption)
     # Also write utterances to Qdrant via enrichment wrapper and set utterance_key

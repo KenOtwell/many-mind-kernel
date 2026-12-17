@@ -365,3 +365,191 @@ class TestPerNpcWhitelist:
         out = expand_response(raw, ["Lydia", "Mikael"], allowed=allowed)
         assert [a.command for a in out[0].actions] == ["Attack"]
         assert [a.command for a in out[1].actions] == ["PlaySong"]
+
+
+# ---------------------------------------------------------------------------
+# One sentence for bystanders
+# ---------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from progeny.src.response_expander import first_sentence  # noqa: E402
+
+
+class TestFirstSentence:
+    @pytest.mark.parametrize("text,expected", [
+        ("Aye, my lord. We ride at dawn.", "Aye, my lord."),
+        ("What? Never. I refuse to go.", "What? Never."),                         # 1 word: kept with the next
+        ("Hah! The Dragonborn commands the shadows. Fine.", "Hah! The Dragonborn commands the shadows."),
+        ("Well... Fine, I will go.", "Well... Fine, I will go."),
+        ("Dr. Smith waits. Come.", "Dr. Smith waits."),
+        ("I suppose... but only once. Then never.", "I suppose... but only once."),
+        ("Stay close! The road is dangerous at night.", "Stay close!"),
+        ('"Stay back," she said. "Now."', '"Stay back," she said.'),
+        ("No full stop here", "No full stop here"),
+        ("  Aye.  ", "Aye."),
+        ("", ""),
+    ])
+    def test_first_sentence(self, text, expected):
+        assert first_sentence(text) == expected
+
+
+class TestOneSentenceForBystanders:
+    LONG = "Keep your voice down. This is an inn, not a barracks. Order or leave."
+
+    def _raw(self) -> str:
+        return json.dumps({"responses": [
+            {"agent_id": "Lydia", "utterance": self.LONG},
+            {"agent_id": "Hulda", "utterance": self.LONG},
+        ]})
+
+    def test_only_the_listed_agents_are_cut(self):
+        out = expand_response(self._raw(), ["Lydia", "Hulda"], one_sentence=["Hulda"])
+        assert out[0].utterance == self.LONG
+        assert out[1].utterance == "Keep your voice down."
+
+    def test_nobody_is_cut_by_default(self):
+        out = expand_response(self._raw(), ["Lydia", "Hulda"])
+        assert [r.utterance for r in out] == [self.LONG, self.LONG]
+
+    def test_a_short_utterance_is_untouched(self):
+        raw = json.dumps({"responses": [{"agent_id": "Hulda", "utterance": "Hm."}]})
+        assert expand_response(raw, ["Hulda"], one_sentence=["Hulda"])[0].utterance == "Hm."
+
+    def test_no_utterance_stays_none(self):
+        raw = json.dumps({"responses": [{"agent_id": "Hulda", "actor_value_deltas": {"Mood": 3}}]})
+        assert expand_response(raw, ["Hulda"], one_sentence=["Hulda"])[0].utterance is None
+
+    def test_actions_and_dials_are_not_touched(self):
+        raw = json.dumps({"responses": [{"agent_id": "Hulda", "utterance": self.LONG,
+                                         "actor_value_deltas": {"Mood": 3},
+                                         "actions": [{"command": "LookAt", "target": "Player"}]}]})
+        out = expand_response(raw, ["Hulda"], one_sentence=["Hulda"])[0]
+        assert out.actor_value_deltas.Mood == 3 and [a.command for a in out.actions] == ["LookAt"]
+
+    def test_the_plaintext_fallback_is_cut_too(self):
+        out = expand_response(self.LONG, ["Hulda"], one_sentence=["Hulda"])[0]
+        assert out.utterance == "Keep your voice down."
+        assert out.extraction_level == ExtractionLevel.PLAINTEXT
+
+    def test_the_cut_is_logged(self, caplog):
+        with caplog.at_level("INFO", logger="progeny.src.response_expander"):
+            expand_response(self._raw(), ["Lydia", "Hulda"], one_sentence=["Hulda"])
+        assert any("Cut Hulda's utterance to one sentence" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Salvage: a reply cut off at max_tokens must not be spoken as raw JSON (defect 14)
+# ---------------------------------------------------------------------------
+
+class TestTruncationSalvage:
+    def test_a_cut_in_a_late_field_keeps_the_earlier_ones(self):
+        raw = ('{"responses":[{"agent_id":"Lydia","utterance":"Aye, my lord. We ride.",'
+               '"actor_value_deltas":{"Mood":3},"updated_harmonics":{"base_vector":[0.1,0.2,0.')
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.extraction_level == ExtractionLevel.SALVAGED
+        assert out.utterance == "Aye, my lord. We ride." and out.actor_value_deltas.Mood == 3
+        assert out.updated_harmonics is None
+
+    def test_a_cut_utterance_keeps_its_full_sentences(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye, my lord. We ride at dawn and then I will'
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.utterance == "Aye, my lord."
+        assert out.extraction_level == ExtractionLevel.SALVAGED
+
+    def test_a_single_cut_off_sentence_is_dropped_not_spoken(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye, my lord, we shall ride at dawn and then'
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.utterance is None and out.agent_id == "Lydia"
+
+    def test_the_raw_json_is_never_the_utterance(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye.","actions":[{"command":"Follow","target":"Pl'
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.utterance == "Aye."
+        assert "{" not in (out.utterance or "") and "agent_id" not in (out.utterance or "")
+
+    def test_a_cut_action_is_dropped_and_the_complete_one_kept(self):
+        raw = ('{"responses":[{"agent_id":"Lydia","utterance":"On it.",'
+               '"actions":[{"command":"Follow","target":"Player"},{"command":"Attack","target":"Mik')
+        out = expand_response(raw, ["Lydia"])[0]
+        assert [a.command for a in out.actions] == ["Follow"]
+
+    def test_a_half_written_action_with_a_command_but_no_complete_target_is_dropped(self):
+        raw = '{"responses":[{"agent_id":"Lydia","actions":[{"command":"Attack","target":"Mik'
+        assert expand_response(raw, ["Lydia"])[0].actions == []
+
+    def test_a_number_cut_mid_way_is_not_trusted(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye.","actor_value_deltas":{"Mood":3'
+        assert expand_response(raw, ["Lydia"])[0].actor_value_deltas is None
+
+    def test_a_cut_object_field_keeps_its_complete_members(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye.","actor_value_deltas":{"Mood":3,"Confidence":'
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.utterance == "Aye." and out.actor_value_deltas.Mood == 3
+        assert out.actor_value_deltas.Confidence is None
+
+    def test_a_cut_vector_is_not_used(self):
+        raw = ('{"responses":[{"agent_id":"Lydia","utterance":"Aye.",'
+               '"updated_harmonics":{"base_vector":[0.1,0.2,0.3,0.')
+        assert expand_response(raw, ["Lydia"])[0].updated_harmonics is None
+
+    def test_a_cut_memory_list_keeps_the_complete_memories(self):
+        raw = ('{"responses":[{"agent_id":"Lydia","utterance":"Aye.",'
+               '"new_memories":[{"text":"The player trusts me."},{"text":"We left the inn at da')
+        out = expand_response(raw, ["Lydia"])[0]
+        assert [m.text for m in out.new_memories] == ["The player trusts me."]
+
+    def test_two_agents_the_second_cut_and_a_third_missing(self):
+        raw = ('{"responses":[{"agent_id":"Lydia","utterance":"First reply."},'
+               '{"agent_id":"Belethor","utterance":"Second reply. And a cut-off')
+        out = expand_response(raw, ["Lydia", "Belethor", "Ysolda"])
+        assert [r.utterance for r in out] == ["First reply.", "Second reply.", None]
+        assert all(r.extraction_level == ExtractionLevel.SALVAGED for r in out)
+
+    def test_cut_before_any_entry_leaves_everyone_silent(self):
+        out = expand_response('{"responses":[', ["Lydia", "Belethor"])
+        assert [r.utterance for r in out] == [None, None]
+        assert all(r.extraction_level == ExtractionLevel.SALVAGED for r in out)
+
+    def test_a_preamble_before_the_json_is_not_spoken(self):
+        raw = 'Sure, here you go: {"responses":[{"agent_id":"Lydia","utterance":"Hi there."},'
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.utterance == "Hi there."
+
+    def test_a_dangling_escape_at_the_cut_is_handled(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"Aye. She said \\'
+        assert expand_response(raw, ["Lydia"])[0].utterance == "Aye."
+
+    def test_an_escaped_quote_inside_a_kept_utterance(self):
+        raw = '{"responses":[{"agent_id":"Lydia","utterance":"She said \\"stay\\". Then we left. And'
+        assert expand_response(raw, ["Lydia"])[0].utterance == 'She said "stay". Then we left.'
+
+    def test_the_whitelist_and_the_one_sentence_rule_apply_to_salvaged_entries(self):
+        raw = ('{"responses":[{"agent_id":"Hulda","utterance":"Keep it down. This is an inn.",'
+               '"actions":[{"command":"Attack","target":"Mikael"},{"command":"LookAt","target":"Mikael"}],'
+               '"updated_harmonics":{"base_vector":[0.1')
+        out = expand_response(raw, ["Hulda"], allowed={"Hulda": frozenset({"LookAt"})}, one_sentence=["Hulda"])[0]
+        assert out.utterance == "Keep it down."
+        assert [a.command for a in out.actions] == ["LookAt"]
+
+    def test_prose_without_json_still_takes_the_plaintext_path(self):
+        out = expand_response("I am sworn to carry your burdens.", ["Lydia"])[0]
+        assert out.extraction_level == ExtractionLevel.PLAINTEXT
+
+    def test_json_without_a_responses_key_still_takes_the_plaintext_path(self):
+        out = expand_response('{"dialogue": "Hello there"}', ["Lydia"])[0]
+        assert out.extraction_level == ExtractionLevel.PLAINTEXT
+
+    def test_a_stray_brace_in_prose_is_not_json(self):
+        out = expand_response("I think {maybe} so. Not sure.", ["Lydia"])[0]
+        assert out.extraction_level == ExtractionLevel.PLAINTEXT
+
+    def test_pathological_nesting_does_not_crash(self):
+        raw = '{"responses":' + "[" * 5000
+        out = expand_response(raw, ["Lydia"])[0]
+        assert out.extraction_level in (ExtractionLevel.PLAINTEXT, ExtractionLevel.SALVAGED)
+
+    def test_the_salvage_is_logged(self, caplog):
+        with caplog.at_level("WARNING", logger="progeny.src.response_expander"):
+            expand_response('{"responses":[{"agent_id":"Lydia","utterance":"Aye. And', ["Lydia"])
+        assert any("cut off or malformed" in r.message for r in caplog.records)

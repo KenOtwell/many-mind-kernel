@@ -321,6 +321,89 @@ class TestAffordanceWhitelistEndToEnd:
         assert len(dropped) == 1 and "Belethor: Attack -> Mikael" in dropped[0]
 
 
+class TestSpeechLengthAndTruncation:
+    """Bystanders get one sentence, the addressee and a group-addressed NPC do not; a cut-off reply is salvaged."""
+
+    LONG = "Keep your voice down. This is an inn, not a barracks. Order or leave."
+
+    async def _turn(self, player_input: str, ids, reply_for):
+        pkg = make_turn_package(player_input, active_npc_ids=list(ids))
+
+        async def fake_generate(messages, **kwargs):
+            agent_id = prompt_payload(messages)["agents"][0]["agent_id"]
+            return GenerateResult(content=reply_for(agent_id))
+
+        with patch("progeny.src.llm_client.generate", side_effect=fake_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post("/ingest", content=pkg.model_dump_json(),
+                                         headers={"Content-Type": "application/json"})
+        return {r["agent_id"]: r for r in resp.json()["responses"]}
+
+    @staticmethod
+    def _long_reply(agent_id: str) -> str:
+        return json.dumps({"responses": [{"agent_id": agent_id, "utterance": TestSpeechLengthAndTruncation.LONG}]})
+
+    @pytest.mark.asyncio
+    async def test_the_bystander_speaks_one_sentence_and_the_addressee_all_of_it(self):
+        out = await self._turn("Lydia, watch my back", ["Lydia", "Belethor"], self._long_reply)
+        assert out["Lydia"]["utterance"] == self.LONG
+        assert out["Belethor"]["utterance"] == "Keep your voice down."
+
+    @pytest.mark.asyncio
+    async def test_everyone_is_cut_when_the_player_spoke_to_a_group(self):
+        out = await self._turn("Hello everyone!", ["Lydia", "Belethor"], self._long_reply)
+        assert out["Lydia"]["utterance"] == "Keep your voice down."
+        assert out["Belethor"]["utterance"] == "Keep your voice down."
+
+    @pytest.mark.asyncio
+    async def test_a_lone_npc_is_never_cut(self):
+        out = await self._turn("Hello everyone!", ["Lydia"], self._long_reply)
+        assert out["Lydia"]["utterance"] == self.LONG
+
+    @pytest.mark.asyncio
+    async def test_a_reply_cut_off_at_max_tokens_is_not_spoken_as_json(self):
+        def cut(agent_id: str) -> str:
+            return ('{"responses":[{"agent_id":"%s","utterance":"Aye, my lord. We ride at dawn and then I will' % agent_id)
+        out = await self._turn("Lydia, can you ride at dawn?", ["Lydia"], cut)
+        assert out["Lydia"]["utterance"] == "Aye, my lord."
+        assert out["Lydia"]["extraction_level"] == "salvaged"
+
+
+class TestAddresseeSpeaksFirst:
+    """The bundle Falcon turns into one wire string lists the NPC the player spoke to first."""
+
+    @staticmethod
+    async def _order(player_input: str, ids):
+        pkg = make_turn_package(player_input, active_npc_ids=list(ids))
+
+        async def fake_generate(messages, **kwargs):
+            agent_id = prompt_payload(messages)["agents"][0]["agent_id"]
+            return GenerateResult(content=_mock_llm_response([agent_id]))
+
+        with patch("progeny.src.llm_client.generate", side_effect=fake_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post("/ingest", content=pkg.model_dump_json(),
+                                         headers={"Content-Type": "application/json"})
+        return [r["agent_id"] for r in resp.json()["responses"]]
+
+    @pytest.mark.asyncio
+    async def test_the_addressee_is_first_even_when_registered_last(self):
+        order = await TestAddresseeSpeaksFirst._order("Ysolda, what do you sell?", ["Lydia", "Belethor", "Ysolda"])
+        assert order == ["Ysolda", "Lydia", "Belethor"]
+
+    @pytest.mark.asyncio
+    async def test_the_others_keep_their_roster_order(self):
+        order = await TestAddresseeSpeaksFirst._order("Belethor, a word.", ["Lydia", "Belethor", "Ysolda"])
+        assert order == ["Belethor", "Lydia", "Ysolda"]
+
+    @pytest.mark.asyncio
+    async def test_a_group_address_leaves_the_order_alone(self):
+        order = await TestAddresseeSpeaksFirst._order("Hello everyone!", ["Lydia", "Belethor", "Ysolda"])
+        assert order == ["Lydia", "Belethor", "Ysolda"]
+
+
 class TestLowerTiersMayAct:
     """A Tier 2 or 3 NPC can be on an errand: it is offered its affordances and may use them."""
 
@@ -760,3 +843,13 @@ class TestMemoryTimestamps:
         await _post(make_data_package(game_ts=9_000_000.0))
         await _post(make_data_package(game_ts=1_000_000.0))
         assert routes._game_clock.now() == 1_000_000.0
+
+
+class TestAddresseeFirstHelper:
+    def test_stable_and_total(self):
+        from shared.schemas import AgentResponse
+        rs = [AgentResponse(agent_id=a) for a in ("A", "B", "C", "D")]
+        assert [r.agent_id for r in routes._addressee_first(rs, "C")] == ["C", "A", "B", "D"]
+        assert [r.agent_id for r in routes._addressee_first(rs, None)] == ["A", "B", "C", "D"]
+        assert [r.agent_id for r in routes._addressee_first(rs, "Z")] == ["A", "B", "C", "D"]
+        assert [r.agent_id for r in routes._addressee_first([], "A")] == []

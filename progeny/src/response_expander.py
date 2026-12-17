@@ -4,10 +4,17 @@ Response expander for Progeny.
 Extractor, not validator. Parses LLM JSON responses into AgentResponse
 objects with a graceful degradation cascade:
   1. Strict JSON parse — full structured response
-  2. Plaintext fallback — entire response becomes utterance for first agent
+  2. Salvage — the JSON was cut off (max_tokens) or is malformed: keep the complete leading
+     fields of each entry, and the text of a cut-off utterance up to its last full sentence,
+     instead of speaking the raw JSON
+  3. Plaintext fallback — entire response becomes utterance for first agent
 
 Includes a repair pass (strip markdown fences, trailing commas) before
 strict parse. Field-level regex extraction planned for Phase 2.
+
+Two per-NPC rules are applied while extracting: `allowed` (the NPC's affordances: any other
+effector command is dropped and logged) and `one_sentence` (a bystander speaks at most one
+sentence; the rest of its utterance is cut).
 
 Degradation priority: utterance > actions > new_memories > updated_harmonics.
 History reflects reality — the agent's history is built from what was
@@ -18,7 +25,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Iterable
 
 from shared.constants import ACTOR_VALUE_RANGES, COMMAND_VOCABULARY, EMOTIONAL_DIM
 from shared.schemas import (
@@ -38,29 +46,39 @@ def expand_response(
     raw_text: str,
     expected_agent_ids: list[str],
     allowed: dict[str, frozenset[str]] | None = None,
+    one_sentence: Iterable[str] = (),
 ) -> list[AgentResponse]:
     """
     Extract structured AgentResponses from raw LLM output.
 
-    Tries strict JSON parse first; falls back to plaintext.
+    Tries strict JSON parse first, then salvage of a cut-off or malformed reply, then plaintext.
     Returns one AgentResponse per expected agent (may be empty for some).
 
     `allowed` maps agent_id to the effector commands that agent was offered this turn (its
     affordances, see progeny.src.affordances). Any other effector command is dropped and logged.
     None means no per-NPC check (only the global command vocabulary applies); an agent missing from
     a given mapping may use no commands (fail closed).
+
+    `one_sentence` lists the agents whose utterance is cut to its first sentence (bystanders).
     """
+    limited = frozenset(one_sentence)
+
     # Repair pass: strip markdown fences, trailing commas, etc.
     cleaned = _repair_llm_output(raw_text)
 
     # Try strict JSON parse
-    responses = _try_strict_parse(cleaned, expected_agent_ids, allowed)
+    responses = _try_strict_parse(cleaned, expected_agent_ids, allowed, limited)
     if responses is not None:
         return responses
 
+    # Cut-off or malformed JSON: keep what is complete rather than speak raw JSON
+    salvaged = _try_salvage(cleaned, expected_agent_ids, allowed, limited)
+    if salvaged is not None:
+        return salvaged
+
     # Plaintext fallback — entire text becomes utterance for first agent
     logger.warning("Strict JSON parse failed; falling back to plaintext")
-    return _plaintext_fallback(raw_text, expected_agent_ids)
+    return _plaintext_fallback(raw_text, expected_agent_ids, limited)
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +138,7 @@ def _try_strict_parse(
     raw_text: str,
     expected_agent_ids: list[str],
     allowed: dict[str, frozenset[str]] | None = None,
+    one_sentence: frozenset[str] = frozenset(),
 ) -> list[AgentResponse] | None:
     """
     Attempt strict JSON parse of the LLM response.
@@ -131,7 +150,17 @@ def _try_strict_parse(
         data = json.loads(raw_text)
     except json.JSONDecodeError:
         return None
+    return _responses_from_data(data, expected_agent_ids, allowed, one_sentence)
 
+
+def _responses_from_data(
+    data: Any,
+    expected_agent_ids: list[str],
+    allowed: dict[str, frozenset[str]] | None = None,
+    one_sentence: frozenset[str] = frozenset(),
+    level: ExtractionLevel = ExtractionLevel.STRICT,
+) -> list[AgentResponse] | None:
+    """One AgentResponse per expected agent from decoded `{"responses": [...]}` data (None if the shape is wrong)."""
     if not isinstance(data, dict):
         return None
 
@@ -165,19 +194,21 @@ def _try_strict_parse(
         entry = response_map.get(agent_id)
         if entry:
             agent_allowed = None if allowed is None else allowed.get(agent_id, frozenset())
-            results.append(_parse_agent_entry({**entry, "agent_id": agent_id}, agent_allowed))
+            response = _parse_agent_entry({**entry, "agent_id": agent_id}, agent_allowed, level)
+            results.append(_limit_to_one_sentence(response) if agent_id in one_sentence else response)
         else:
             # LLM skipped this agent — graceful degradation
             results.append(AgentResponse(
                 agent_id=agent_id,
-                extraction_level=ExtractionLevel.STRICT,
+                extraction_level=level,
             ))
 
     return results
 
 
 def _parse_agent_entry(entry: dict[str, Any],
-                       allowed: frozenset[str] | None = None) -> AgentResponse:
+                       allowed: frozenset[str] | None = None,
+                       level: ExtractionLevel = ExtractionLevel.STRICT) -> AgentResponse:
     """Parse a single agent response entry from the LLM JSON.
 
     `allowed` is the set of effector commands this agent was offered (None = no per-NPC check).
@@ -212,7 +243,7 @@ def _parse_agent_entry(entry: dict[str, Any],
         actions=actions,
         updated_harmonics=harmonics,
         new_memories=memories,
-        extraction_level=ExtractionLevel.STRICT,
+        extraction_level=level,
     )
 
 
@@ -355,6 +386,7 @@ def _parse_memories(raw: Any) -> list[NewMemory]:
 def _plaintext_fallback(
     raw_text: str,
     expected_agent_ids: list[str],
+    one_sentence: frozenset[str] = frozenset(),
 ) -> list[AgentResponse]:
     """
     Last resort: entire LLM output becomes the utterance for the first agent.
@@ -366,11 +398,12 @@ def _plaintext_fallback(
 
     for i, agent_id in enumerate(expected_agent_ids):
         if i == 0 and text:
-            results.append(AgentResponse(
+            response = AgentResponse(
                 agent_id=agent_id,
                 utterance=text,
                 extraction_level=ExtractionLevel.PLAINTEXT,
-            ))
+            )
+            results.append(_limit_to_one_sentence(response) if agent_id in one_sentence else response)
         else:
             results.append(AgentResponse(
                 agent_id=agent_id,
@@ -378,3 +411,240 @@ def _plaintext_fallback(
             ))
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# One sentence for the NPCs the player is not talking to
+# ---------------------------------------------------------------------------
+
+# A sentence ends at . ! ? or an ellipsis, plus any closing quote or bracket, when whitespace and then
+# the start of a new sentence (a capital, a digit, an opening quote) follow. "..." before a lowercase
+# word is not an end ("I suppose... but only once.").
+_SENTENCE_END = re.compile(r"""([.!?\u2026]+["')\]]*)\s+(?=["'(\[]?[A-Z0-9])""")
+_ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "st", "vs"})
+
+
+def _sentences(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        words = text[start:m.start()].split()
+        if m.group(1) == "." and words and words[-1].lower().rstrip(".") in _ABBREVIATIONS:
+            continue  # "Dr. Smith", not the end of a sentence
+        parts.append(text[start:m.end(1)])
+        start = m.end()
+    if text[start:].strip():
+        parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def first_sentence(text: str) -> str:
+    """The first sentence of `text`.
+
+    A one-word first sentence ("Hah!", "Well...", "Ah.", "What?") is an interjection, not a thought,
+    so the next sentence is kept with it; a short command such as "Stay close!" stands alone.
+    Text with no sentence end is returned whole.
+    """
+    sentences = _sentences(text.strip())
+    if not sentences:
+        return text.strip()
+    first = sentences[0]
+    if len(first.split()) < 2 and len(sentences) > 1:
+        first = f"{first} {sentences[1]}"
+    return first
+
+
+def _limit_to_one_sentence(response: AgentResponse) -> AgentResponse:
+    """Cut a bystander's utterance to its first sentence (logged when something was cut)."""
+    if not response.utterance:
+        return response
+    first = first_sentence(response.utterance)
+    if first == response.utterance:
+        return response
+    logger.info("Cut %s's utterance to one sentence (%d -> %d chars)",
+                response.agent_id, len(response.utterance), len(first))
+    return response.model_copy(update={"utterance": first})
+
+
+# ---------------------------------------------------------------------------
+# Salvage: a reply cut off at max_tokens (or otherwise malformed) must not be spoken as raw JSON
+# ---------------------------------------------------------------------------
+
+_DECODER = json.JSONDecoder()
+_WS = " \t\r\n"
+
+
+@dataclass(frozen=True)
+class _Partial:
+    """A value that was cut off. Only a cut-off utterance is ever used (up to its last full sentence)."""
+    value: Any
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i] in _WS:
+        i += 1
+    return i
+
+
+def _partial_string(text: str, i: int) -> str:
+    """The decoded text of an unterminated JSON string starting at text[i] (a quote), or ""."""
+    chunk = text[i:]
+    for cut in range(0, 8):  # drop a dangling backslash or half an escape sequence
+        try:
+            return json.loads((chunk[:len(chunk) - cut] if cut else chunk) + '"')
+        except json.JSONDecodeError:
+            continue
+    return ""
+
+
+def _tolerant_value(text: str, i: int, partial_objects: bool = False) -> tuple[Any, int, bool]:
+    """Parse one JSON value at `i`: (value, end, complete). An incomplete value is returned as far as it goes."""
+    i = _skip_ws(text, i)
+    if i >= len(text):
+        return None, i, False
+    ch = text[i]
+    if ch == "{":
+        return _tolerant_object(text, i)
+    if ch == "[":
+        return _tolerant_array(text, i, partial_objects)
+    try:
+        value, end = _DECODER.raw_decode(text, i)
+    except json.JSONDecodeError:
+        if ch == '"':
+            return _partial_string(text, i), len(text), False
+        return None, i, False
+    if ch == '"':
+        return value, end, True
+    # A number or literal that runs to the end of the text may have been cut short ("0.1" of "0.12").
+    return value, end, end < len(text)
+
+
+def _tolerant_object(text: str, i: int, entry_key: str | None = None) -> tuple[dict, int, bool]:
+    """Parse an object, keeping every complete key/value pair; the cut-off one is a `_Partial`.
+
+    A value under `entry_key` may keep a partly written last object (the agent entry being written).
+    """
+    obj: dict[str, Any] = {}
+    i += 1
+    while True:
+        i = _skip_ws(text, i)
+        if i >= len(text):
+            return obj, i, False
+        ch = text[i]
+        if ch == "}":
+            return obj, i + 1, True
+        if ch == ",":
+            i += 1
+            continue
+        if ch != '"':
+            return obj, len(text), False  # malformed
+        try:
+            key, i = _DECODER.raw_decode(text, i)
+        except json.JSONDecodeError:
+            return obj, len(text), False  # the key itself was cut off
+        i = _skip_ws(text, i)
+        if i >= len(text) or text[i] != ":":
+            return obj, len(text), False
+        value, end, complete = _tolerant_value(text, i + 1, partial_objects=(key == entry_key))
+        if complete:
+            obj[key] = value
+            i = end
+            continue
+        if key == entry_key or value not in (None, "", [], {}):
+            obj[key] = _Partial(value)
+        return obj, len(text), False
+
+
+def _tolerant_array(text: str, i: int, partial_objects: bool = False) -> tuple[list, int, bool]:
+    """Parse an array, keeping the complete elements (and a partly written last object if asked)."""
+    items: list[Any] = []
+    i += 1
+    while True:
+        i = _skip_ws(text, i)
+        if i >= len(text):
+            return items, i, False
+        ch = text[i]
+        if ch == "]":
+            return items, i + 1, True
+        if ch == ",":
+            i += 1
+            continue
+        value, end, complete = _tolerant_value(text, i)
+        if complete:
+            items.append(value)
+            i = end
+            continue
+        if partial_objects and isinstance(value, dict) and value:
+            items.append(value)
+        return items, len(text), False
+
+
+def _complete_sentences(text: str) -> str:
+    """`text` up to its last sentence end; "" when it has none (one cut-off sentence)."""
+    last = None
+    for m in re.finditer(r"""[.!?\u2026]+["')\]]*(?=\s|$)""", text):
+        last = m
+    return text[:last.end()].strip() if last else ""
+
+
+def _unwrap_partial(value: Any) -> Any:
+    """The complete part of a cut-off value: a list or dict keeps its complete members, a string nothing."""
+    if isinstance(value, _Partial):
+        inner = _unwrap_partial(value.value)
+        return inner if isinstance(inner, (list, dict)) else None
+    if isinstance(value, dict):
+        return {k: v for k, v in ((k, _unwrap_partial(v)) for k, v in value.items()) if v is not None}
+    if isinstance(value, list):
+        return [_unwrap_partial(v) for v in value if not isinstance(v, _Partial)]
+    return value
+
+
+def _clean_salvaged_entry(entry: dict) -> dict:
+    """Plain values only. A cut-off list or object keeps its complete members; a cut-off string is dropped,
+    except an utterance, which keeps its full sentences."""
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if isinstance(value, _Partial):
+            if key in ("utterance", "brief_utterance") and isinstance(value.value, str):
+                text = _complete_sentences(value.value)
+                if text:
+                    out[key] = text
+                continue
+            kept = _unwrap_partial(value)
+            if kept:
+                out[key] = kept
+            continue
+        out[key] = _unwrap_partial(value)
+    return out
+
+
+def _try_salvage(
+    text: str,
+    expected_agent_ids: list[str],
+    allowed: dict[str, frozenset[str]] | None,
+    one_sentence: frozenset[str],
+) -> list[AgentResponse] | None:
+    """Recover a reply that is JSON up to a point (cut off at max_tokens, or broken part-way).
+
+    Keeps each entry's complete leading fields; the field that was being written is dropped, and a
+    cut-off utterance is kept up to its last full sentence. Returns None when the text does not
+    look like a `{"responses": [...]}` reply at all, so ordinary prose still takes the plaintext path.
+    """
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        top, _end, _complete = _tolerant_object(text, start, entry_key="responses")
+    except RecursionError:
+        return None
+    raw = top.get("responses")
+    entries = raw.value if isinstance(raw, _Partial) else raw
+    if not isinstance(entries, list):
+        return None
+    cleaned = [_clean_salvaged_entry(e) for e in entries if isinstance(e, dict)]
+    responses = _responses_from_data(
+        {"responses": cleaned}, expected_agent_ids, allowed, one_sentence, ExtractionLevel.SALVAGED)
+    logger.warning(
+        "Reply was cut off or malformed (%d chars): salvaged %d entr%s from its complete fields",
+        len(text), len(cleaned), "y" if len(cleaned) == 1 else "ies")
+    return responses

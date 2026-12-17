@@ -132,6 +132,7 @@ class ExtractionLevel(str, Enum):
     STRICT = "strict"
     REPAIRED = "repaired"
     REGEX = "regex"
+    SALVAGED = "salvaged"   # truncated or malformed JSON: the complete leading fields were kept
     PLAINTEXT = "plaintext"
 
 

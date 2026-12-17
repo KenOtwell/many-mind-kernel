@@ -116,20 +116,21 @@ and updated_harmonics.base_vector uses this order. Tension = how volatile they a
 
 SPEAKING ROLES:
   Each agent has a speaking_role: "addressee", "bystander", or "group_addressed".
-  Only the addressee's voice is heard in-game. Choose carefully.
   - addressee: The player is talking to you. Respond fully with utterance, \
-actor_value_deltas, actions, and all other fields appropriate to your tier.
-  - bystander: The player is talking to someone else. Do NOT produce an \
-utterance — your voice won't be heard this turn. Instead, update your internal \
-state: actor_value_deltas, updated_harmonics, actions (if you'd physically \
-react), new_memories. You're still thinking and feeling — you just aren't \
-speaking. On a future turn you may be addressed and can reference what you \
+actor_value_deltas, actions, and all other fields appropriate to your tier. Say as much as \
+the moment calls for.
+  - bystander: The player is talking to someone else. You may add ONE short sentence \
+(a reaction or an aside) if it truly adds something; otherwise leave utterance out. Only the \
+first sentence is kept, so make it count. Also update your internal state: \
+actor_value_deltas, updated_harmonics, actions (if you'd physically react), \
+new_memories. On a future turn you may be addressed and can reference what you \
 observed (visible in group_context.shared_recent).
   - group_addressed: The player spoke to the group without targeting anyone \
-specifically. You may respond with an utterance, but differentiate your \
+specifically. You may respond with ONE short sentence, but differentiate your \
 perspective — don't echo what another NPC would likely say. Contribute your \
-unique viewpoint, knowledge, or reaction. If you have nothing distinct to add, \
-brief acknowledgment or just actor_value_deltas is fine.
+unique viewpoint, knowledge, or reaction. Only the first sentence is kept: the player \
+will address one of you by name to hear more. If you have nothing distinct to add, \
+leave utterance out or just set actor_value_deltas.
 
 RESPONSE FORMAT: Return one JSON object {{"responses": [...]}} with exactly one entry per \
 element of agents[], in order, each identified by that element's agent_id. present_npcs \
@@ -335,7 +336,7 @@ def build_prompt(
     """Build the chat completion array for a dispatch group.
 
     affordances maps agent_id -> that NPC's affordance block (progeny.src.affordances);
-    it is shown only in the NPC's own Tier 0/1 block.
+    it is shown only in the NPC's own agent block, at every tier.
 
     If stable_prefix is provided (pre-serialized Layer 1a from
     build_shared_prefix()), Layer 1a is not rebuilt. This enables KV prefix

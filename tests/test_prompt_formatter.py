@@ -857,3 +857,16 @@ class TestListenerAddressee:
     def test_npc_to_npc_speech_does_not_hand_the_floor_to_the_listener(self):
         """Hulda talking to Mikael is not the player talking to Mikael."""
         assert self._resolve("ok", {"speaker": "Hulda", "listener": "Mikael"}) == "Hulda"
+
+
+class TestSpeakingRolesWording:
+    def test_a_bystander_may_add_one_sentence_the_addressee_as_much_as_it_likes(self):
+        from progeny.src.prompt_formatter import SYSTEM_PROMPT
+        assert "ONE short sentence" in SYSTEM_PROMPT
+        assert "Say as much as the moment calls for" in SYSTEM_PROMPT
+        assert "your voice won't be heard" not in SYSTEM_PROMPT  # the old "stay silent" wording is gone
+
+    def test_a_group_addressed_agent_gets_one_sentence_too(self):
+        from progeny.src.prompt_formatter import SYSTEM_PROMPT
+        assert "respond with ONE short sentence" in SYSTEM_PROMPT
+        assert "address one of you by name to hear more" in SYSTEM_PROMPT
