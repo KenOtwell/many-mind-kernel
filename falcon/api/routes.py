@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -54,6 +53,12 @@ _tick_accumulator: Optional[TickAccumulator] = None
 # Stream handlers await this instead of returning empty immediately.
 _response_ready = asyncio.Event()
 
+# TTS runs after the wire text is queued (see _handle_turn_response). xVASynth holds one voice
+# model at a time, so synthesis jobs from successive turns take turns on this lock. The set keeps
+# the running tasks referenced (asyncio only holds weak references).
+_tts_lock = asyncio.Lock()
+_tts_tasks: set[asyncio.Task] = set()
+
 # How long a player's input waits for the DLL's matching `_speech` before the tick that
 # triggers the turn is forced (see TickAccumulator.wait_for_player_speech). Small against
 # the seconds an LLM turn takes; a typed line with no `_speech` pays all of it.
@@ -62,7 +67,7 @@ _SPEECH_SETTLE_SECONDS = 0.25
 # Event types whose payload is logged at INFO. The generic log line records only the type,
 # which left questions about the DLL's `listener` and conversation events unanswerable
 # from the logs.
-_PAYLOAD_LOGGED_TYPES = frozenset({"_speech", "infonpc_close"})
+_PAYLOAD_LOGGED_TYPES = frozenset({"_speech", "infonpc_close", "playerinfo"})
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +106,10 @@ async def shutdown() -> None:
     """Shut down the tick accumulator (called from lifespan in server.py)."""
     if _tick_accumulator is not None:
         await _tick_accumulator.stop()
+    for task in list(_tts_tasks):
+        task.cancel()
+    if _tts_tasks:
+        await asyncio.gather(*list(_tts_tasks), return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +282,11 @@ async def comm_endpoint_catchall(request: Request) -> Response:
             request_profile=request_profile,
             request_path=request_path,
         )
+        # Arm the wait BEFORE the input can leave for Progeny. The timer tick may ship it during
+        # the settle wait below, and a turn with nothing to say comes back in milliseconds;
+        # clearing after force_tick() could wipe that answer and hang this stream until CHIM's
+        # HTTP timeout (CHIM does not poll while the stream is held).
+        _response_ready.clear()
         await _tick_accumulator.push(event)
 
         # The DLL sends this utterance's `_speech` (who the player addressed) a few ms after
@@ -290,7 +304,6 @@ async def comm_endpoint_catchall(request: Request) -> Response:
         # which surfaces as _response_ready never being set.
         # CHIM's own HTTP timeout provides the outer safety net;
         # CHIM does NOT poll `request` while the stream is held open.
-        _response_ready.clear()
         await _response_ready.wait()
 
         # Dequeue and return on this connection
@@ -330,9 +343,12 @@ async def _handle_skse_request(request: Request) -> Response:
         logger.warning("SKSE: NPC not found — %s", parsed.data[:80])
         return _empty()
 
-    # --- Just-say: queue verbatim wire output for SKSE polling ---
+    # --- Just-say: queue wire output for SKSE polling (also the in-game command probe) ---
+    # parse_event strips the payload's trailing CRLF; every line the game normally gets is
+    # CRLF-terminated (format_turn_response), so restore it rather than queue a bare last line.
     if parsed.event_type == "just_say":
-        _response_queue.append(parsed.data)
+        if parsed.data:
+            _response_queue.append(parsed.data.rstrip("\r\n") + "\r\n")
         return _empty()
 
     # --- Session lifecycle ---
@@ -458,6 +474,17 @@ async def _handle_turn_response(turn: TurnResponse) -> None:
     Always signals _response_ready so stream handlers unblock — even for
     empty responses (0 agents scheduled). Otherwise the stream handler
     hangs until timeout when Progeny has no agents to schedule.
+
+    The wire text is queued BEFORE any synthesis and TTS runs afterwards in the
+    background: the game never uses the synthesized audio (it goes to a diagnostic
+    soundcache folder only), so waiting for it only delayed every line by one
+    xVASynth call (about 1.4 to 1.9 s) per utterance in the turn.
+
+    Several frames may arrive for one input. They are handled strictly in arrival
+    order. The first non-empty frame releases a held stream; the rest wait in
+    _response_queue for the game's `request` polls, one per poll. An EMPTY frame
+    releases a held stream too, so a sender must not follow real frames with a
+    trailing empty one: it would release the next input's held stream early.
     """
     if not turn.responses:
         logger.debug("Empty turn response from Progeny")
@@ -469,14 +496,16 @@ async def _handle_turn_response(turn: TurnResponse) -> None:
 
         response_dicts = [r.model_dump() for r in turn.responses]
 
-        # Falcon-owned TTS per Living Doc "TTS — NPC Voice Output".
-        # Resolve each agent's voicetype from the tick accumulator (populated
-        # by SKVA's /vsx.php POSTs at session init) so synthesize_responses
-        # can write directly to the SKSE-expected placeholder path. Agents
-        # missing a voicetype fall back to a soundcache file — useful for
-        # offline verification but inaudible in-game until /vsx.php fires.
-        # Failures are non-fatal: text dialogue still ships even if TTS is
-        # down.
+        wire_output = format_turn_response(response_dicts)
+        if wire_output:
+            _response_queue.append(wire_output)
+            logger.info("Turn response queued (%d agents, %d chars):\n%s",
+                        len(turn.responses), len(wire_output), wire_output)
+
+        # Falcon-owned TTS per Living Doc "TTS — NPC Voice Output", now off the delivery
+        # path. Resolve each agent's voicetype from the tick accumulator (populated by
+        # SKVA's /vsx.php POSTs at session init) for the diagnostic WAV names. Failures
+        # are non-fatal: the text line has already been queued.
         voicetypes: dict[str, str] = {}
         if _tick_accumulator is not None:
             for r in response_dicts:
@@ -486,7 +515,25 @@ async def _handle_turn_response(turn: TurnResponse) -> None:
                 vt = _tick_accumulator.get_voicetype(agent)
                 if vt:
                     voicetypes[agent] = vt
+        _start_tts(response_dicts, voicetypes)
+    except Exception:
+        logger.exception("Failed to handle turn response")
+    finally:
+        _response_ready.set()  # Always unblock, even on error
 
+
+def _start_tts(response_dicts: list[dict], voicetypes: dict[str, str]) -> None:
+    """Synthesize a turn's lines in the background (never blocks delivery of the text)."""
+    if not any(r.get("utterance") for r in response_dicts):
+        return
+    task = asyncio.create_task(_synthesize_turn(response_dicts, voicetypes), name="falcon_tts")
+    _tts_tasks.add(task)
+    task.add_done_callback(_tts_tasks.discard)
+
+
+async def _synthesize_turn(response_dicts: list[dict], voicetypes: dict[str, str]) -> None:
+    """Run xVASynth for one turn. Turns queue on _tts_lock (one voice model is loaded at a time)."""
+    async with _tts_lock:
         t_synth = time.perf_counter()
         try:
             tts_results = await tts_service.synthesize_responses(
@@ -498,18 +545,10 @@ async def _handle_turn_response(turn: TurnResponse) -> None:
                 "TTS turn complete: %d/%d agents synthesized in %.0fms (voicetypes resolved=%d)",
                 ok_count, len(tts_results), tts_elapsed_ms, len(voicetypes),
             )
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("TTS synthesis raised — shipping text-only response")
-
-        wire_output = format_turn_response(response_dicts)
-        if wire_output:
-            _response_queue.append(wire_output)
-            logger.info("Turn response queued (%d agents, %d chars):\n%s",
-                        len(turn.responses), len(wire_output), wire_output)
-    except Exception:
-        logger.exception("Failed to handle turn response")
-    finally:
-        _response_ready.set()  # Always unblock, even on error
+            logger.exception("TTS synthesis raised — the text line was already delivered")
 
 
 async def _resolve_utterance_keys(turn: TurnResponse) -> None:

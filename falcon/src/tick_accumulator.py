@@ -46,6 +46,10 @@ class TickAccumulator:
         # SKVA Synth's /vsx.php POSTs at session init. Used by the TTS path to
         # write generated WAVs to the placeholder SKSE reads from.
         self._npc_voicetypes: dict[str, str] = {}
+        # The player character's own name, read from the game's `playerinfo` event (sent once per
+        # load, just BEFORE `init`). Stamped on every TickPackage. Deliberately not cleared with
+        # the NPC registry: clear_npcs() runs on that `init`, after the name has arrived.
+        self._player_name: Optional[str] = None
         self._task: Optional[asyncio.Task] = None
         self._last_tick_time: float = 0.0
         # The CHIM DLL sends every player `_speech` twice (resolved + `#HERIKA_NPC1#`
@@ -118,6 +122,11 @@ class TickAccumulator:
             if not self._speech_merger.offer(event):
                 return  # held for its resolved partner, or discarded as the duplicate
             self._buffer.append(event)
+            if event.event_type == "playerinfo" and event.parsed_data:
+                name = str(event.parsed_data.get("name") or "").strip()
+                if name and name != self._player_name:
+                    logger.info("Player name from playerinfo: %s (was %s)", name, self._player_name)
+                    self._player_name = name
             if event.event_type.startswith("addnpc") and event.parsed_data:
                 npc_name = event.parsed_data.get("name")
                 if npc_name:
@@ -162,6 +171,10 @@ class TickAccumulator:
         """
         return self._npc_voicetypes.get(npc_name)
 
+    def get_player_name(self) -> Optional[str]:
+        """The player character's name as the game reported it, or None before the first `playerinfo`."""
+        return self._player_name
+
     def get_active_npc_count(self) -> int:
         """Best-effort sync count for the health endpoint (no lock taken)."""
         return len(self._active_npc_ids)
@@ -187,6 +200,7 @@ class TickAccumulator:
                 return  # Skip empty ticks
             self._buffer.clear()
             active_ids = list(self._active_npc_ids)
+            player_name = self._player_name
 
         elapsed_ms = int((now - self._last_tick_time) * 1000)
         self._last_tick_time = now
@@ -195,6 +209,7 @@ class TickAccumulator:
             events=events,
             tick_interval_ms=elapsed_ms,
             active_npc_ids=active_ids,
+            player_name=player_name,
         )
 
         logger.debug(

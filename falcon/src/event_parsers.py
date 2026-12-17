@@ -71,37 +71,57 @@ def parse_speech(data: str) -> Optional[dict]:
 # infonpc / infonpc_close → who is around / who was in the conversation
 # ---------------------------------------------------------------------------
 
-# The DLL appends " (far away)" to names it considers out of conversational range.
-_FAR_AWAY_RE = re.compile(r"\s*\(far away\)\s*$", re.IGNORECASE)
+# The DLL appends a parenthesised status to a name. Its string table has exactly these (AIAgent.dll):
+# busy, dead, far away, hostile, in combat, LOOKING AT. Seen on the wire (2026-06-09 session):
+# "far away" (Rabbit in 128 of 135 lists) and "hostile" (Bear in 118). The others are known from
+# the string table only, and what "LOOKING AT" refers to is unverified. Only these are stripped,
+# so a name that merely contains parentheses is left alone.
+_ANNOTATION_RE = re.compile(
+    r"\s*\((busy|dead|far away|hostile|in combat|looking at)\)\s*$", re.IGNORECASE)
 _BEINGS_PREFIX_RE = re.compile(r"^\s*\(?\s*beings in range\s*:", re.IGNORECASE)
 
 
-def _split_far_away(token: str) -> tuple[str, bool]:
-    """'Bryst (far away)' -> ('Bryst', True); 'Bryst' -> ('Bryst', False)."""
+def _split_annotations(token: str) -> tuple[str, list[str]]:
+    """'Bear (hostile)' -> ('Bear', ['hostile']); 'Bryst' -> ('Bryst', []). Lowercased, in wire order."""
     name = token.strip()
-    stripped = _FAR_AWAY_RE.sub("", name).strip()
-    return stripped, stripped != name
+    notes: list[str] = []
+    while True:
+        m = _ANNOTATION_RE.search(name)
+        if not m:
+            break
+        notes.append(m.group(1).lower())
+        name = name[: m.start()].strip()
+    notes.reverse()
+    return name, notes
 
 
 def parse_infonpc(data: str) -> Optional[dict]:
-    """infonpc → {"beings": [{"name", "far_away"}, ...]}.
+    """infonpc → {"beings": [{"name", "far_away"[, "status"]}, ...]}.
 
-    Wire sample (2026-06-09 session):
+    Wire samples (2026-06-09 session):
         (beings in range:Bryst,Deem-Ja (far away),)
-    The list ends with a trailing comma before the closing parenthesis. Returns None
-    when the payload isn't in that shape.
+        (beings in range:Deem-Ja,Bear (hostile),Rabbit (far away),)
+    The list ends with a trailing comma before the closing parenthesis. `status` lists any
+    other annotation the DLL put on the name (hostile, in combat, busy, dead, looking at) and
+    is present only when there is one. The game re-sends the list on a timer with its order
+    shuffled, so the order carries no meaning. Returns None when the payload isn't in that shape.
     """
     m = _BEINGS_PREFIX_RE.match(data or "")
     if not m:
         return None
     body = data[m.end():].strip()
-    if body.endswith(",)") or body == ")":
-        body = body[:-1]  # the wrapper's closing parenthesis, not part of a name
+    if body.endswith(")") and body.count(")") > body.count("("):
+        body = body[:-1]  # the wrapper's closing parenthesis, not the one closing a status
     beings = []
     for token in body.split(","):
-        name, far = _split_far_away(token)
-        if name:
-            beings.append({"name": name, "far_away": far})
+        name, notes = _split_annotations(token)
+        if not name:
+            continue
+        being: dict = {"name": name, "far_away": "far away" in notes}
+        status = [n for n in notes if n != "far away"]
+        if status:
+            being["status"] = status
+        beings.append(being)
     return {"beings": beings}
 
 
@@ -113,20 +133,61 @@ def parse_infonpc_close(data: str) -> Optional[dict]:
     Slash-separated, empty slots, a " (far away)" suffix on some names, and the
     player's own name (not "Player") among them. `participants` has the clean
     names, in order, empties dropped; `far_away` is the subset that carried the
-    suffix.
+    suffix. `status` (only when present) maps a name to its other annotations.
     """
     participants: list[str] = []
     far_away: list[str] = []
+    status: dict[str, list[str]] = {}
     for token in (data or "").split("/"):
-        name, far = _split_far_away(token)
+        name, notes = _split_annotations(token)
         if not name:
             continue
         participants.append(name)
-        if far:
+        if "far away" in notes:
             far_away.append(name)
+        others = [n for n in notes if n != "far away"]
+        if others:
+            status[name] = others
     if not participants:
         return None
-    return {"participants": participants, "far_away": far_away}
+    result: dict = {"participants": participants, "far_away": far_away}
+    if status:
+        result["status"] = status
+    return result
+
+
+# ---------------------------------------------------------------------------
+# playerinfo → the player character
+# ---------------------------------------------------------------------------
+
+# key:value pairs, values quoted (with \" escapes) or bare, comma-separated
+_PLAYERINFO_PAIR_RE = re.compile(r'(\w+)\s*:\s*("(?:[^"\\]|\\.)*"|[^,]*)')
+
+
+def parse_playerinfo(data: str) -> Optional[dict]:
+    """playerinfo → {"name", "race", "level"} for the player character.
+
+    The game sends one per load, immediately before `init` (2026-06-09 session):
+        level:1,name:"Ken",race:"Nord"
+    Keys other than name, race and level are kept as strings. Returns None when there is
+    no name, because the name is the only reason Falcon reads this event.
+    """
+    fields: dict = {}
+    for key, raw in _PLAYERINFO_PAIR_RE.findall(data or ""):
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        fields[key.lower()] = value
+    name = fields.get("name", "").strip()
+    if not name:
+        return None
+    fields["name"] = name
+    if "level" in fields:
+        try:
+            fields["level"] = int(fields["level"])
+        except ValueError:
+            pass
+    return fields
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +580,7 @@ _PARSERS: dict[str, callable] = {
     "_speech":            parse_speech,
     "infonpc":            parse_infonpc,
     "infonpc_close":      parse_infonpc_close,
+    "playerinfo":         parse_playerinfo,
     "chat":               parse_chat,
     "addnpc":             parse_addnpc,
     "updatestats":        parse_updatestats,

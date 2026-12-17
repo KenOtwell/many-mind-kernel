@@ -37,6 +37,55 @@ class TestInfoNpc:
             "beings": [{"name": "Bryst", "far_away": False}],
         }
 
+    def test_hostile_is_a_status_not_part_of_the_name(self):
+        """Real sample (2026-06-09): a hostile bear and a far-away rabbit shared the list with Deem-Ja."""
+        assert parse_infonpc("(beings in range:Deem-Ja,Bear (hostile),Rabbit (far away),)") == {
+            "beings": [
+                {"name": "Deem-Ja", "far_away": False},
+                {"name": "Bear", "far_away": False, "status": ["hostile"]},
+                {"name": "Rabbit", "far_away": True},
+            ],
+        }
+
+    def test_two_of_the_same_creature_are_two_entries(self):
+        beings = parse_infonpc("(beings in range:Bear (hostile),Bear (hostile),)")["beings"]
+        assert [b["name"] for b in beings] == ["Bear", "Bear"]
+
+    def test_stacked_annotations_are_all_read(self):
+        being = parse_infonpc("(beings in range:Bear (hostile) (far away),)")["beings"][0]
+        assert being == {"name": "Bear", "far_away": True, "status": ["hostile"]}
+
+    def test_the_other_annotations_in_the_dll_string_table(self):
+        beings = parse_infonpc(
+            "(beings in range:A (busy),B (dead),C (in combat),D (LOOKING AT),)")["beings"]
+        assert [(b["name"], b["status"]) for b in beings] == [
+            ("A", ["busy"]), ("B", ["dead"]), ("C", ["in combat"]), ("D", ["looking at"]),
+        ]
+
+    def test_a_last_annotated_name_without_a_trailing_comma(self):
+        assert parse_infonpc("(beings in range:Bryst,Bear (hostile))")["beings"][1] == {
+            "name": "Bear", "far_away": False, "status": ["hostile"],
+        }
+
+    def test_parentheses_that_are_not_a_dll_status_stay_in_the_name(self):
+        assert parse_infonpc("(beings in range:Dar (the Brave),)")["beings"] == [
+            {"name": "Dar (the Brave)", "far_away": False},
+        ]
+
+    def test_list_order_is_not_significant_but_is_kept(self):
+        """The game reshuffles the list on every send; membership and flags are what matter."""
+        a = parse_infonpc("(beings in range:Bryst,Deem-Ja,)")["beings"]
+        b = parse_infonpc("(beings in range:Deem-Ja,Bryst,)")["beings"]
+        assert sorted(x["name"] for x in a) == sorted(x["name"] for x in b)
+
+    def test_progeny_reads_the_clean_names_and_flags(self):
+        from progeny.src.conversation_partner import parse_beings
+
+        raw = "(beings in range:Deem-Ja,Bear (hostile),Rabbit (far away),)"
+        assert parse_beings(raw, parse_infonpc(raw)) == {
+            "Deem-Ja": False, "Bear": False, "Rabbit": True,
+        }
+
 
 class TestInfoNpcClose:
     def test_conversation_with_two_npcs_and_the_player(self):
@@ -60,6 +109,12 @@ class TestInfoNpcClose:
     def test_nothing_usable(self):
         assert parse_infonpc_close("") is None
         assert parse_infonpc_close("//") is None
+
+    def test_other_statuses_are_reported_by_name_only_when_present(self):
+        assert parse_infonpc_close("Bryst (in combat)/Deem-Ja//Ken") == {
+            "participants": ["Bryst", "Deem-Ja", "Ken"], "far_away": [],
+            "status": {"Bryst": ["in combat"]},
+        }
 
     def test_dispatcher_routes_infonpc_close(self):
         assert parse_typed_data("infonpc_close", "Deem-Ja/Bryst//Ken")["participants"] == [

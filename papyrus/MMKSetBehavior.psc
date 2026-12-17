@@ -6,11 +6,19 @@
 ;   NPCName|command|SetBehavior@Aggression@2   apply an actor value (dial) to the NPC
 ;   NPCName|command|PlaySong@<request>         start a bard performance
 ;   NPCName|command|StopSong                   end it
+;   NPCName|command|FreeRoam                   end AIAgent's Follow/Wait/MoveTo/Seat/Travel orders
 ;
 ; The CHIM DLL receives these and fires CHIM_CommandReceived with:
 ;   npcname   = "Lydia"
-;   command   = "SetBehavior" | "PlaySong" | "StopSong"
+;   command   = "SetBehavior" | "PlaySong" | "StopSong" | "FreeRoam"
 ;   parameter = "Aggression@2" | "Lute" | ""        (everything after the first '@')
+;
+; FreeRoam hands the NPC back to its own routine: it removes exactly the package overrides,
+; factions and linked ref that AIAgent's own commands add (the list is AIAgentAIMind.ResetPackages
+; and StopCurrent). Unlike StopCurrent (the "Stop All AI" wheel option) it does NOT stop combat,
+; unequip weapons or clear package overrides that other mods placed. An NPC that belongs to a
+; follower framework (CurrentFollowerFaction, e.g. Nether's Follower Framework) stays a follower:
+; only AIAgent's orders end. AIAgent's Attack package is left alone on purpose.
 ;
 ; ---------------------------------------------------------------------------
 ; PlaySong request (the parameter) — what MMK's `perform` affordance offers
@@ -68,10 +76,15 @@
 ; In-game test (look for the "[MMK]" notifications; Papyrus traces need
 ; bEnableLogging=1 in Skyrim.ini)
 ; ---------------------------------------------------------------------------
-;   1. Dispatch: with a bard standing near you, have the LLM (or the test curl in
-;      docs/STARTUP.md) send NPC|command|PlaySong@Lute. A "[MMK] ... " notification
-;      proves CHIM_CommandReceived fires for custom commands. No notification at all =
-;      it does not; use the fallback below.
+;   1. Dispatch: with a bard standing near you, have the LLM send NPC|command|PlaySong@Lute,
+;      or inject the line yourself (Falcon queues a `just_say` payload verbatim and the game
+;      picks it up on its next `request` poll; no Progeny needed). PowerShell, Falcon on :8000:
+;        $l = "just_say|0|0|Lisette|command|PlaySong@Lute`r`n"
+;        $d = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($l))
+;        Invoke-RestMethod "http://localhost:8000/comm.php?DATA=$([uri]::EscapeDataString($d))"
+;      Any command can be probed this way (FreeRoam, Follow@Player, WaitHere, ...). A
+;      "[MMK] ... " notification proves CHIM_CommandReceived fires for custom commands. No
+;      notification at all = it does not; use the fallback below.
 ;   2. Non-follower bard (e.g. Lisette in the Winking Skeever): expect the song to play
 ;      and "[MMK] <name> begins to play" then "finishes playing".
 ;   3. Follower bard (recruit one with Nether's Follower Framework): expect the song to
@@ -85,7 +98,7 @@
 ;   Edit CHIM's AIAgentPapyrusFunctions.psc, event CommandManager, after the existing
 ;   "IntCmd" elseif, to forward the commands to this quest's HandleCommand function:
 ;
-;     elseif (command == "SetBehavior" || command == "PlaySong" || command == "StopSong")
+;     elseif (command == "SetBehavior" || command == "PlaySong" || command == "StopSong" || command == "FreeRoam")
 ;         MMKSetBehavior mmk = Game.GetFormFromFile(<quest formid>, "MMKSetBehavior.esp") as MMKSetBehavior
 ;         if mmk
 ;             mmk.HandleCommand(npcname, command, parameter)
@@ -93,7 +106,8 @@
 ;
 ;   This modifies a CHIM file — only use it if the standalone approach doesn't work.
 ;
-; Requires: AIAgent (CHIM), SKSE (RegisterForModEvent, StringUtil), PapyrusUtil (StorageUtil).
+; Requires: AIAgent (CHIM), SKSE (RegisterForModEvent, StringUtil), PapyrusUtil (StorageUtil,
+; ActorUtil), PowerOfThree's Papyrus Extender (PO3_SKSEFunctions.SetLinkedRef; CHIM needs it too).
 ; ============================================================================
 
 Scriptname MMKSetBehavior extends Quest
@@ -153,6 +167,9 @@ Function HandleCommand(String npcname, String command, String parameter)
     elseif command == "StopSong"
         Debug.Trace("[MMK] StopSong received: <" + npcname + ">")
         StopPerformance(npcname)
+    elseif command == "FreeRoam"
+        Debug.Trace("[MMK] FreeRoam received: <" + npcname + ">")
+        FreeRoamNpc(npcname)
     endif
 EndFunction
 
@@ -180,6 +197,87 @@ Function ApplySetBehavior(String npcname, String parameter)
 
     npc.SetActorValue(valueName, newValue)
     Debug.Trace("[MMK] SetBehavior: " + npcname + "." + valueName + " = " + newValue)
+EndFunction
+
+; ---------------------------------------------------------------------------
+; FreeRoam
+; ---------------------------------------------------------------------------
+
+; AIAgent.esp forms that AIAgent's own commands put on an NPC. Form ids and the choice of what to
+; undo are taken from AIAgentAIMind.ResetPackages and StopCurrent (CHIM source, docs/AIAgent).
+Function FreeRoamNpc(String npcname)
+    Actor npc = AIAgentFunctions.getAgentByName(npcname) as Actor
+    if !npc
+        Debug.Trace("[MMK] FreeRoam: NPC '" + npcname + "' not found in agent list")
+        return
+    endif
+    if npc.IsDead() || npc.IsDisabled()
+        Debug.Trace("[MMK] FreeRoam: " + npcname + " is dead or disabled - nothing to do")
+        return
+    endif
+
+    ; Package overrides: TravelTo, MoveTo, Follow, Seat, Wait, FollowPlayer, Sandbox, WaitSoft, FollowSoft
+    int[] pkgs = new int[9]
+    pkgs[0] = 0x01ABFE
+    pkgs[1] = 0x01C6E8
+    pkgs[2] = 0x01BC25
+    pkgs[3] = 0x01C6E9
+    pkgs[4] = 0x02021F
+    pkgs[5] = 0x02226D
+    pkgs[6] = 0x020CE2
+    pkgs[7] = 0x0268B1
+    pkgs[8] = 0x0268B0
+    int i = 0
+    while i < pkgs.Length
+        Package p = Game.GetFormFromFile(pkgs[i], "AIAgent.esp") as Package
+        if p
+            ActorUtil.RemovePackageOverride(npc, p)
+        endif
+        i += 1
+    endwhile
+    ; The vanilla "do nothing" package that CHIM's InterruptScene command uses to hold an NPC still
+    Package freeze = Game.GetForm(0x000654E2) as Package
+    if freeze
+        ActorUtil.RemovePackageOverride(npc, freeze)
+    endif
+
+    ; Factions: Follow, Wait, Seat, Sandbox, MoveTo, TravelTo (Attack is left alone)
+    int[] facs = new int[6]
+    facs[0] = 0x01BC24
+    facs[1] = 0x02021E
+    facs[2] = 0x01C6EA
+    facs[3] = 0x021246
+    facs[4] = 0x01A69B
+    facs[5] = 0x01A69C
+    i = 0
+    while i < facs.Length
+        Faction f = Game.GetFormFromFile(facs[i], "AIAgent.esp") as Faction
+        if f
+            npc.RemoveFromFaction(f)
+        endif
+        i += 1
+    endwhile
+
+    ; Follow/MoveTo/Travel aim the package at a target through this linked ref
+    Keyword moveTarget = Game.GetFormFromFile(0x021245, "AIAgent.esp") as Keyword
+    if moveTarget
+        PO3_SKSEFunctions.SetLinkedRef(npc, None, moveTarget)
+    endif
+
+    ; An order that set CHIM's busy flags would otherwise leave the NPC refusing new commands
+    AIAgentFunctions.setLocked(0, npc.GetDisplayName())
+    AIAgentFunctions.setAnimationBusy(0, npc.GetDisplayName())
+
+    npc.EvaluatePackage()
+
+    String name = npc.GetDisplayName()
+    Debug.Trace("[MMK] FreeRoam: " + name + " released from AIAgent orders")
+    Debug.Notification("[MMK] " + name + " is free to roam")
+    if npc.IsInFaction(GetFollowerFaction())
+        Report(npc, name + " stops following orders and carries on as a follower")
+    else
+        Report(npc, name + " goes back to their own routine")
+    endif
 EndFunction
 
 ; ---------------------------------------------------------------------------

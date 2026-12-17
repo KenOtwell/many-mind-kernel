@@ -148,7 +148,7 @@ def _try_strict_parse(
     """
     try:
         data = json.loads(raw_text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):  # nesting thousands deep recurses out of the C scanner
         return None
     return _responses_from_data(data, expected_agent_ids, allowed, one_sentence)
 
