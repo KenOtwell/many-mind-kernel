@@ -831,3 +831,37 @@ class TestAddressingContextPerTurn:
             events=[_player_speech("Mikael", 3.0), _player_speech(PLACEHOLDER, None), make_inputtext_event("ok")],
             active_npc_ids=self._ids()))
         assert ctx.addressing_context["listener"] == "Mikael"
+
+
+class TestNpcRegistrations:
+    """The accumulator keeps each NPC's latest addnpc registration (inputs to its affordance properties)."""
+
+    @staticmethod
+    def _addnpc(name: str, right_hand: str = "") -> TypedEvent:
+        return TypedEvent(event_type="addnpc", local_ts="2024-01-01T00:00:00", game_ts=1.0, raw_data=name,
+                          parsed_data={"name": name, "equipment": {"right_hand": right_hand, "left_hand": ""}})
+
+    def test_the_registration_is_kept(self):
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[self._addnpc("Lydia", "Steel Sword")], active_npc_ids=["Lydia"]))
+        assert acc.registration("Lydia")["equipment"]["right_hand"] == "Steel Sword"
+        assert acc.registration("Belethor") is None
+
+    def test_a_later_registration_replaces_the_earlier_one(self):
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[self._addnpc("Lydia", "Steel Sword")], active_npc_ids=["Lydia"]))
+        acc.ingest(TickPackage(events=[self._addnpc("Lydia", "")], active_npc_ids=["Lydia"]))
+        assert acc.registration("Lydia")["equipment"]["right_hand"] == ""
+
+    def test_an_event_without_parsed_data_is_ignored(self):
+        acc = EventAccumulator()
+        bare = TypedEvent(event_type="addnpc", local_ts="2024-01-01T00:00:00", game_ts=1.0, raw_data="x@y",
+                          parsed_data=None)
+        acc.ingest(TickPackage(events=[bare], active_npc_ids=[]))
+        assert acc._registrations == {}
+
+    def test_session_reset_forgets_registrations(self):
+        acc = EventAccumulator()
+        acc.ingest(TickPackage(events=[self._addnpc("Lydia")], active_npc_ids=["Lydia"]))
+        acc.ingest(TickPackage(events=[_init_event()], active_npc_ids=[]))
+        assert acc.registration("Lydia") is None

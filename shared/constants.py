@@ -126,6 +126,11 @@ COMMAND_VOCABULARY: frozenset[str] = frozenset({
     # StopAllSongs, driven by papyrus/MMKSetBehavior.psc (must be deployed to the
     # game; until it is, the engine ignores these lines).
     "PlaySong", "StopSong",
+    # MMK extension — end a Follow or WaitHere and go back to free movement. Wire format:
+    #              NPCName|command|FreeRoam
+    # Game side: NOT written yet (needs a handler in papyrus/MMKSetBehavior.psc that removes the
+    # follow/wait package); until it exists the engine ignores the line, like PlaySong before deploy.
+    "FreeRoam",
 })
 
 

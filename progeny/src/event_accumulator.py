@@ -17,7 +17,7 @@ from typing import Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
 from shared.schemas import TickPackage, TypedEvent
-from progeny.src.conversation_partner import ConversationPartner, parse_participants
+from progeny.src.conversation_partner import ConversationPartner, parse_beings, parse_participants
 from progeny.src.fact_pool import NpcBitIndex
 
 from typing import TYPE_CHECKING
@@ -192,6 +192,14 @@ class EventAccumulator:
         self._player_speech_since_turn = False
         # Who the player is talking to between turns (sticky; see conversation_partner.py)
         self.partner = ConversationPartner()
+        # The player's own name, as Falcon reports it per tick (TickPackage.player_name). It is never an
+        # agent: no buffer, no addressee, no companion. None until Falcon sends it.
+        self.player_name: Optional[str] = None
+        # NPCs the game lists as in range (latest `infonpc`), {name: far_away}; None = never seen one.
+        self._earshot_beings: Optional[dict[str, bool]] = None
+        # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
+        # NPC's affordance properties (progeny/src/affordances.py). Cleared with the session.
+        self._registrations: dict[str, dict] = {}
         # ATMS fact pool — bitvector-tagged world knowledge
         self._fact_pool = fact_pool
         # Group-level shared timeline — the canonical record of "what happened"
@@ -218,6 +226,8 @@ class EventAccumulator:
 
         self._active_npc_ids = package.active_npc_ids
         has_player_input = False
+        if package.player_name and package.player_name.strip():
+            self.player_name = package.player_name.strip()
 
         # Coarse earshot: all active NPCs in loaded cells can hear each other
         self._update_coarse_earshot(package.active_npc_ids)
@@ -243,7 +253,17 @@ class EventAccumulator:
             # The game closes a conversation: forget the partner if it was one of the participants.
             if event.event_type == "infonpc_close":
                 self.partner.end_conversation(parse_participants(event.raw_data, event.parsed_data))
+            # The game lists who is in range: a partner who is far away or no longer listed is out of earshot.
+            if event.event_type == "infonpc":
+                beings = parse_beings(event.raw_data, event.parsed_data)
+                if beings is not None:
+                    self._earshot_beings = beings
+                    held = self.partner.partner
+                    if held is not None and (held not in beings or beings[held]):
+                        self.partner.clear()
             event_type = event.event_type
+            if event_type.startswith("addnpc") and event.parsed_data and event.parsed_data.get("name"):
+                self._registrations[event.parsed_data["name"]] = event.parsed_data
 
             # Player input detection (Progeny's autonomous decision)
             if event_type in PLAYER_INPUT_TYPES:
@@ -286,7 +306,7 @@ class EventAccumulator:
             agent_roles = self._extract_agent_ids(event)
             routed = False
             for agent_id, role in agent_roles:
-                if not _is_non_agent(agent_id):
+                if not self._is_non_agent(agent_id):
                     self._get_or_create_buffer(agent_id).append(event)
                     self._adopt_dialogue(event, agent_id, role)
                     routed = True
@@ -305,7 +325,7 @@ class EventAccumulator:
             # through record_player_input from inputtext events).
             if event.event_type == "_speech" and event.parsed_data:
                 speaker = event.parsed_data.get("speaker", "")
-                if speaker and not _is_non_agent(speaker) and speaker in self._active_npc_ids:
+                if speaker and not self._is_non_agent(speaker) and speaker in self._active_npc_ids:
                     speech_text = (event.parsed_data.get("speech") or "").strip()
                     if speech_text:
                         self.record_npc_speech(speaker, speech_text)
@@ -317,6 +337,24 @@ class EventAccumulator:
         if has_player_input and self._pending_player_input is not None:
             return self.flush_turn()
         return None
+
+    def _is_non_agent(self, name: object) -> bool:
+        """True for names that must never become an agent: the built-in set, placeholders, the player's name."""
+        return _is_non_agent(name) or (self.player_name is not None and name == self.player_name)
+
+    def registration(self, name: str) -> Optional[dict]:
+        """The latest `addnpc` registration seen for this NPC (parsed), or None."""
+        return self._registrations.get(name)
+
+    def earshot_ids(self) -> Optional[frozenset[str]]:
+        """NPCs within earshot per the latest `infonpc` (in range and not far away); None if never seen one.
+
+        Falcon sends `infonpc` as the game's list of beings in range, each possibly marked far away. The
+        reading that "in range and not far away" means "can hear the player" is an inference.
+        """
+        if self._earshot_beings is None:
+            return None
+        return frozenset(name for name, far in self._earshot_beings.items() if not far)
 
     def _addressing_context(self) -> dict | None:
         """The _speech context to resolve this turn's addressee from, or None.
@@ -450,7 +488,7 @@ class EventAccumulator:
             companions = ctx.get("companions", [])
 
             # Addressee hears the player directly.
-            if addressee and not _is_non_agent(addressee):
+            if addressee and not self._is_non_agent(addressee):
                 buf = self._get_or_create_buffer(addressee)
                 entry: dict = {"role": "user", "content": text}
                 if harmonic_state is not None:
@@ -461,7 +499,7 @@ class EventAccumulator:
 
             # Companions in earshot overheard it.
             for comp in companions:
-                if comp and not _is_non_agent(comp) and comp != addressee:
+                if comp and not self._is_non_agent(comp) and comp != addressee:
                     buf = self._get_or_create_buffer(comp)
                     target = addressee or "someone"
                     entry = {"role": "user",
@@ -474,7 +512,7 @@ class EventAccumulator:
         else:
             # No speech context — fallback to all active NPCs (typed input).
             for agent_id in self._active_npc_ids:
-                if not _is_non_agent(agent_id):
+                if not self._is_non_agent(agent_id):
                     buf = self._get_or_create_buffer(agent_id)
                     entry = {"role": "user", "content": text}
                     if harmonic_state is not None:
@@ -587,10 +625,10 @@ class EventAccumulator:
 
         # Build earshot group: speaker + companions, excluding non-agents
         earshot_group: list[str] = []
-        if speaker and not _is_non_agent(speaker):
+        if speaker and not self._is_non_agent(speaker):
             earshot_group.append(speaker)
         for comp in companions:
-            if comp and not _is_non_agent(comp):
+            if comp and not self._is_non_agent(comp):
                 earshot_group.append(comp)
         if not earshot_group:
             return
@@ -607,7 +645,7 @@ class EventAccumulator:
         candidates. Only updates agents that already have buffers to
         avoid creating empty ones from bulk NPC lists.
         """
-        npc_ids = [nid for nid in active_npc_ids if not _is_non_agent(nid)]
+        npc_ids = [nid for nid in active_npc_ids if not self._is_non_agent(nid)]
         if not npc_ids:
             return
         group_mask = self._earshot_index.mask_for_all(npc_ids)
@@ -660,7 +698,7 @@ class EventAccumulator:
 
         # Speech: also propagate to companions in earshot
         if event.event_type == "_speech" and event.parsed_data:
-            companions = [c for c in event.parsed_data.get("companions", []) if not _is_non_agent(c)]
+            companions = [c for c in event.parsed_data.get("companions", []) if not self._is_non_agent(c)]
             if companions:
                 self._fact_pool.propagate_earshot(fact.fact_id, companions)
 
@@ -676,4 +714,6 @@ class EventAccumulator:
         self._speech_earshot = None
         self._speech_earshot_ts = None
         self._player_speech_since_turn = False
+        self._earshot_beings = None
+        self._registrations.clear()
         self.partner.clear()

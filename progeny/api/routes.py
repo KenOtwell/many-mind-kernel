@@ -880,16 +880,18 @@ async def _run_group(
     """
     identities: dict[str, Any] = {}
     npc_affordances: dict[str, dict[str, Any]] = {}
+    allowed: dict[str, frozenset[str]] = {}
     for scheduled in group.agents:
         kernel = identity_kernel.get(scheduled.agent_id)
         if kernel is not None:
             clause = kernel.self_clause()
             if clause:
                 identities[scheduled.agent_id] = clause
-        # What only this NPC can do (a bard can perform) — offered, never imposed.
-        offered = affordances_mod.for_agent(kernel)
-        if offered:
-            npc_affordances[scheduled.agent_id] = offered
+        # What this NPC can do: its legal commands (base set plus what its identity and equipment
+        # allow) are offered, never imposed, and anything else it writes is dropped and logged.
+        registration = _accumulator.registration(scheduled.agent_id)
+        npc_affordances[scheduled.agent_id] = affordances_mod.for_agent(kernel, registration)
+        allowed[scheduled.agent_id] = frozenset(npc_affordances[scheduled.agent_id]["commands"])
 
     messages = prompt_formatter.build_prompt(
         turn_context, group.agents, all_active_npc_ids,
@@ -913,7 +915,7 @@ async def _run_group(
         return empty, None
 
     agent_responses = response_expander.expand_response(
-        result.content, group.agent_ids,
+        result.content, group.agent_ids, allowed=allowed,
     )
     return agent_responses, result
 
@@ -1224,12 +1226,23 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # Resolve the addressee ONCE against the whole roster, not per dispatch group: a group that
     # does not contain the addressee would otherwise build its NPCs as "group_addressed" (which
     # may speak) instead of "bystander".
-    # The partner is sticky: a follow-up with no name and no fresh listener stays with them.
+    # The partner is sticky while in earshot: a follow-up with no name stays with them, unless an
+    # attention cue ("excuse me", "hey you") or a description ("the innkeeper") turns to someone new.
+    descriptors = {
+        agent_id: kernel.reference_descriptor()
+        for agent_id in all_agent_ids
+        if (kernel := identity_kernel.get(agent_id)) is not None
+    }
     turn_addressee = conversation_partner.resolve_with_partner(
         _accumulator.partner,
         prompt_formatter.resolve_addressee_with_source(
             turn_context.player_input, all_agent_ids, turn_context.addressing_context),
-        all_agent_ids, turn_context.active_npc_ids)
+        all_agent_ids, turn_context.active_npc_ids,
+        player_input=turn_context.player_input,
+        earshot_ids=_accumulator.earshot_ids(),
+        descriptors=descriptors)
+    logger.info("Tick %s: addressee %s (partner %s)", tick_id, turn_addressee or "nobody in particular",
+                _accumulator.partner.partner)
 
     # Step 4: Parallel execution — all groups run concurrently
     group_tasks = [

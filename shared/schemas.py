@@ -282,6 +282,11 @@ class TickPackage(BaseModel):
         default_factory=list,
         description="NPC IDs currently in loaded cells, from accumulated addnpc events.",
     )
+    player_name: Optional[str] = Field(
+        default=None,
+        description="The player character's own name in this game (it changes per game), as read in "
+                    "game by Falcon. Progeny never treats it as an NPC.",
+    )
 
 
 # ---------------------------------------------------------------------------

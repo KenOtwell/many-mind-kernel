@@ -229,6 +229,48 @@ class TestStickyPartnerAcrossTurns:
         second = await self._turn("ok", ids)  # no name, no _speech: the partner is remembered
         assert second == {"Lydia": "bystander", "Belethor": "addressee"}
 
+    @staticmethod
+    def _faces(listener: str):
+        """The game's _speech for a player utterance made while facing `listener`."""
+        from shared.schemas import TypedEvent
+        return TypedEvent(
+            event_type="_speech", local_ts="2026-12-13T12:00:00", game_ts=777.0, raw_data="ok",
+            parsed_data={"speaker": "Ken", "listener": listener, "speech": "ok", "location": "Whiterun",
+                         "companions": [], "distance": 90.0})
+
+    @pytest.mark.asyncio
+    async def test_facing_someone_else_does_not_take_the_partner_away(self):
+        ids = ["Lydia", "Belethor"]
+        await self._turn("Belethor, what do you have for sale?", ids)
+        after = await self._turn("ok", ids, extra_events=[self._faces("Lydia")])
+        assert after == {"Lydia": "bystander", "Belethor": "addressee"}
+
+    @pytest.mark.asyncio
+    async def test_an_attention_cue_hands_the_turn_to_who_the_player_faces(self):
+        ids = ["Lydia", "Belethor"]
+        await self._turn("Belethor, what do you have for sale?", ids)
+        after = await self._turn("excuse me", ids, extra_events=[self._faces("Lydia")])
+        assert after == {"Lydia": "addressee", "Belethor": "bystander"}
+        follow_up = await self._turn("ok", ids)  # and the new partner is sticky in turn
+        assert follow_up == {"Lydia": "addressee", "Belethor": "bystander"}
+
+    @pytest.mark.asyncio
+    async def test_a_lone_npc_in_earshot_is_the_addressee(self):
+        roles = await self._turn("what do you think?", ["Lydia"])
+        assert roles == {"Lydia": "addressee"}
+
+    @pytest.mark.asyncio
+    async def test_a_partner_who_moves_out_of_earshot_is_released(self):
+        from shared.schemas import TypedEvent
+        ids = ["Lydia", "Belethor"]
+        await self._turn("Belethor, what do you have for sale?", ids)
+        far = TypedEvent(event_type="infonpc", local_ts="2026-12-13T12:00:00", game_ts=800.0,
+                         raw_data="(beings in range:Lydia,Belethor (far away),)",
+                         parsed_data={"beings": [{"name": "Lydia", "far_away": False},
+                                                 {"name": "Belethor", "far_away": True}]})
+        after = await self._turn("ok", ids, extra_events=[far])
+        assert after == {"Lydia": "addressee", "Belethor": "bystander"}  # only Lydia is within earshot
+
     @pytest.mark.asyncio
     async def test_the_end_of_the_conversation_releases_the_partner(self):
         from shared.schemas import TypedEvent
@@ -238,6 +280,74 @@ class TestStickyPartnerAcrossTurns:
                            raw_data="Belethor//Ken", parsed_data=None)
         after = await self._turn("ok", ids, extra_events=[close])
         assert after == {"Lydia": "group_addressed", "Belethor": "group_addressed"}
+
+
+class TestAffordanceWhitelistEndToEnd:
+    """Each NPC is offered its own commands, and what it was not offered is dropped from the reply."""
+
+    @staticmethod
+    def _addnpc(name: str, right_hand: str):
+        from shared.schemas import TypedEvent
+        return TypedEvent(event_type="addnpc", local_ts="2026-12-17T12:00:00", game_ts=1.0, raw_data=name,
+                          parsed_data={"name": name, "equipment": {"right_hand": right_hand, "left_hand": ""}})
+
+    @pytest.mark.asyncio
+    async def test_offered_commands_reach_the_prompt_and_the_rest_are_dropped(self, caplog):
+        from shared.schemas import TickPackage
+        from tests.fixtures.factories import make_inputtext_event
+        pkg = TickPackage(
+            events=[self._addnpc("Lydia", "Steel Sword"), self._addnpc("Belethor", ""),
+                    make_inputtext_event("Lydia, watch my back")],
+            active_npc_ids=["Lydia", "Belethor"], tick_interval_ms=2000)
+        offered: dict[str, list[str]] = {}
+
+        async def fake_generate(messages, **kwargs):
+            agent = prompt_payload(messages)["agents"][0]
+            offered[agent["agent_id"]] = agent["affordances"]["commands"]
+            attempts = [{"command": "Attack", "target": "Mikael"}, {"command": "Follow", "target": "Player"}]
+            return GenerateResult(content=json.dumps({"responses": [{
+                "agent_id": agent["agent_id"], "utterance": "Aye.", "actions": attempts}]}))
+
+        with caplog.at_level("WARNING", logger="progeny.src.response_expander"), \
+                patch("progeny.src.llm_client.generate", side_effect=fake_generate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post("/ingest", content=pkg.model_dump_json(),
+                                         headers={"Content-Type": "application/json"})
+        assert "Attack" in offered["Lydia"] and "Attack" not in offered["Belethor"]  # only the armed one
+        commands = {r["agent_id"]: [a["command"] for a in r["actions"]] for r in resp.json()["responses"]}
+        assert commands == {"Lydia": ["Attack", "Follow"], "Belethor": ["Follow"]}
+        dropped = [r.message for r in caplog.records if "Dropped disallowed action" in r.message]
+        assert len(dropped) == 1 and "Belethor: Attack -> Mikael" in dropped[0]
+
+
+class TestLowerTiersMayAct:
+    """A Tier 2 or 3 NPC can be on an errand: it is offered its affordances and may use them."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tier", [2, 3])
+    async def test_a_background_npc_acts_within_its_affordances(self, tier):
+        from progeny.src.agent_scheduler import DispatchGroup, ScheduledAgent
+        from progeny.src.event_accumulator import AgentBuffer, TurnContext
+        group = DispatchGroup(agents=[ScheduledAgent(agent_id="Saadia", tier=tier, ticks_since_last_action=1)],
+                              label="batch:lower-tiers")
+        buf = AgentBuffer(agent_id="Saadia", active_task="carry the ale to the cellar")
+        ctx = TurnContext(player_input="Saadia, please carry the ale downstairs.",
+                          agent_buffers={"Saadia": buf}, active_npc_ids=["Saadia"],
+                          world_events=[], session_events=[])
+        seen: dict = {}
+
+        async def fake_generate(messages, **kwargs):
+            seen["block"] = prompt_payload(messages)["agents"][0]
+            attempts = [{"command": "Follow", "target": "Player"}, {"command": "Attack", "target": "Hulda"}]
+            return GenerateResult(content=json.dumps({"responses": [
+                {"agent_id": "Saadia", "actions": attempts}]}))
+
+        with patch("progeny.src.llm_client.generate", side_effect=fake_generate):
+            responses, _ = await routes._run_group(group, ctx, ["Saadia"])
+        assert "Follow" in seen["block"]["affordances"]["commands"]
+        assert seen["block"]["active_task"] == "carry the ale to the cellar"
+        assert [a.command for a in responses[0].actions] == ["Follow"]  # Attack: not offered to an unarmed NPC
 
 
 class TestPromptPassedToLLM:

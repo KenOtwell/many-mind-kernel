@@ -37,18 +37,24 @@ logger = logging.getLogger(__name__)
 def expand_response(
     raw_text: str,
     expected_agent_ids: list[str],
+    allowed: dict[str, frozenset[str]] | None = None,
 ) -> list[AgentResponse]:
     """
     Extract structured AgentResponses from raw LLM output.
 
     Tries strict JSON parse first; falls back to plaintext.
     Returns one AgentResponse per expected agent (may be empty for some).
+
+    `allowed` maps agent_id to the effector commands that agent was offered this turn (its
+    affordances, see progeny.src.affordances). Any other effector command is dropped and logged.
+    None means no per-NPC check (only the global command vocabulary applies); an agent missing from
+    a given mapping may use no commands (fail closed).
     """
     # Repair pass: strip markdown fences, trailing commas, etc.
     cleaned = _repair_llm_output(raw_text)
 
     # Try strict JSON parse
-    responses = _try_strict_parse(cleaned, expected_agent_ids)
+    responses = _try_strict_parse(cleaned, expected_agent_ids, allowed)
     if responses is not None:
         return responses
 
@@ -113,6 +119,7 @@ def _repair_llm_output(raw: str) -> str:
 def _try_strict_parse(
     raw_text: str,
     expected_agent_ids: list[str],
+    allowed: dict[str, frozenset[str]] | None = None,
 ) -> list[AgentResponse] | None:
     """
     Attempt strict JSON parse of the LLM response.
@@ -157,7 +164,8 @@ def _try_strict_parse(
     for agent_id in expected_agent_ids:
         entry = response_map.get(agent_id)
         if entry:
-            results.append(_parse_agent_entry({**entry, "agent_id": agent_id}))
+            agent_allowed = None if allowed is None else allowed.get(agent_id, frozenset())
+            results.append(_parse_agent_entry({**entry, "agent_id": agent_id}, agent_allowed))
         else:
             # LLM skipped this agent — graceful degradation
             results.append(AgentResponse(
@@ -168,8 +176,12 @@ def _try_strict_parse(
     return results
 
 
-def _parse_agent_entry(entry: dict[str, Any]) -> AgentResponse:
-    """Parse a single agent response entry from the LLM JSON."""
+def _parse_agent_entry(entry: dict[str, Any],
+                       allowed: frozenset[str] | None = None) -> AgentResponse:
+    """Parse a single agent response entry from the LLM JSON.
+
+    `allowed` is the set of effector commands this agent was offered (None = no per-NPC check).
+    """
     agent_id = entry.get("agent_id", "unknown")
 
     # Utterance — LLM may use "utterance" (Tier 0) or "brief_utterance" (lower tiers)
@@ -183,8 +195,8 @@ def _parse_agent_entry(entry: dict[str, Any]) -> AgentResponse:
     # Acts (primary) — parallel-grouped unified action schema.
     # Falls back to legacy "actions" field for backward compatibility with
     # models that haven't been updated to the new schema.
-    acts = _parse_acts(entry.get("acts", []))
-    actions = _parse_actions(entry.get("actions", []))  # deprecated, kept for compat
+    acts = _parse_acts(entry.get("acts", []), agent_id, allowed)
+    actions = _parse_actions(entry.get("actions", []), agent_id, allowed)  # deprecated, kept for compat
 
     # Updated harmonics
     harmonics = _parse_harmonics(entry.get("updated_harmonics"))
@@ -226,12 +238,23 @@ def _parse_actor_value_deltas(raw: Any) -> ActorValueDeltas | None:
     return ActorValueDeltas(**clamped)
 
 
-def _parse_acts(raw: Any) -> list[Act]:
+def _drop_disallowed(agent_id: str, command: str, target: Any, allowed: frozenset[str] | None) -> bool:
+    """True (and a warning logged) when `command` is an effector this agent was not offered."""
+    if allowed is None or not command or command in allowed:
+        return False
+    logger.warning(
+        "Dropped disallowed action for %s: %s%s (not among its affordances: %s)",
+        agent_id, command, f" -> {target}" if target else "", ", ".join(sorted(allowed)) or "none",
+    )
+    return True
+
+
+def _parse_acts(raw: Any, agent_id: str = "", allowed: frozenset[str] | None = None) -> list[Act]:
     """Parse the unified Act list (primary action schema).
 
-    Validates name against COMMAND_VOCABULARY for effector acts.
-    Perceptual and cognitive acts are accepted if they have a name.
-    Strips entries that are malformed or have unknown effector names.
+    Validates name against COMMAND_VOCABULARY for effector acts, and against `allowed` (the agent's
+    affordances) when given. Perceptual and cognitive acts are accepted if they have a name.
+    Strips entries that are malformed or have unknown or disallowed effector names.
     """
     if not isinstance(raw, list):
         return []
@@ -248,14 +271,18 @@ def _parse_acts(raw: Any) -> list[Act]:
         category = item.get("category", "effector")
         if category not in ("effector", "perceptual", "cognitive"):
             category = "effector"
-        # Effector acts are validated against the known vocabulary.
-        # Perceptual/cognitive acts are pass-through (open vocabulary).
-        if category == "effector" and name not in COMMAND_VOCABULARY:
-            logger.debug("Stripping unknown effector act: %s", name)
-            continue
         arguments = item.get("arguments", {})
         if not isinstance(arguments, dict):
             arguments = {}
+        # Effector acts must be among the agent's affordances (when given; this also catches and
+        # logs commands nobody knows) and in the known vocabulary.
+        # Perceptual/cognitive acts are pass-through (open vocabulary).
+        if category == "effector":
+            if _drop_disallowed(agent_id, name, arguments.get("target"), allowed):
+                continue
+            if name not in COMMAND_VOCABULARY:
+                logger.debug("Stripping unknown effector act: %s", name)
+                continue
         try:
             group = int(item.get("group", 0))
         except (ValueError, TypeError):
@@ -270,7 +297,8 @@ def _parse_acts(raw: Any) -> list[Act]:
     return acts
 
 
-def _parse_actions(raw: Any) -> list[ActionCommand]:
+def _parse_actions(raw: Any, agent_id: str = "",
+                   allowed: frozenset[str] | None = None) -> list[ActionCommand]:
     """Deprecated: parse legacy flat actions list. Use _parse_acts for new code."""
     if not isinstance(raw, list):
         return []
@@ -282,6 +310,8 @@ def _parse_actions(raw: Any) -> list[ActionCommand]:
         if not isinstance(item, dict):
             continue
         command = item.get("command", "")
+        if _drop_disallowed(agent_id, command, item.get("target"), allowed):
+            continue
         if command not in COMMAND_VOCABULARY:
             logger.debug("Stripping unknown command: %s", command)
             continue

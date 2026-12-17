@@ -87,18 +87,20 @@ ACTOR VALUES (your primary output — set the disposition, let the engine act):
   Mood:       0=Neutral 1=Anger 2=Fear 3=Happy 4=Sad 5=Surprised 6=Puzzled 7=Disgusted
   Assistance: 0=Nobody 1=Allies 2=Friends and allies
 
-ACTIONS (for things dials can't express — use sparingly):
-  Combat: Attack, AttackHunt, Brawl, SheatheWeapon, CastSpell, Surrender
-  Movement: MoveTo, TravelTo, Follow, FollowPlayer, ComeCloser, ReturnBackHome
-  Items: GiveItemTo, GiveItemToPlayer, GiveGoldTo, PickupItem
-  Intelligence: Inspect, LookAt, InspectSurroundings, SearchMemory
-  Social: Talk, SetCurrentTask, MakeFollower, EndConversation, Relax
-
-AFFORDANCES: an agent's block may carry `affordances` — things only that NPC can do \
-(a bard can perform music). They are open to you, never required. Use one as an action, \
-with the command names it lists, e.g. {{"command": "PlaySong", "target": "<a song or \
-instrument from its lists>"}}; "StopSong" ends a performance. An agent with no \
-`affordances` has none.
+AFFORDANCES (what an agent can do beyond speaking and setting dials — use sparingly): an \
+agent's block lists its own `affordances`.commands. Those are the only commands that agent can \
+use; a command it was not offered is discarded, so never use one it was not given. They are open \
+to you, never required. Speaking needs no command and is always open. Every agent has them, \
+whatever its tier; a Tier 2-3 agent mostly just sets dials, but it may act when it is on a task \
+(its block then shows `active_task`). What the commands mean (each takes an optional target):
+  Talk: speak to a target, an NPC or the player. LookAt: turn your attention to a target. \
+EndConversation: stop talking. Relax: stand down and idle. WaitHere: stay where you are. \
+Follow: follow a target. FreeRoam: stop following or waiting and move freely. SetCurrentTask: \
+note what you are now doing (the target is the task). Attack / AttackHunt: attack a target / \
+hunt it down. SheatheWeapon: put your weapon away.
+  A performer's block also has `perform`, listing its songs and instruments. Use \
+{{"command": "PlaySong", "target": "<a song or instrument from its lists>"}}; "StopSong" ends a \
+performance.
 
 PROMPT STRUCTURE:
   group_context: shared scene — what everyone present can see and sense.
@@ -136,15 +138,15 @@ agents. Never write an entry for anyone who is not in agents[]. Write the JSON m
 a single line: no newlines, no indentation. Scale detail to tier:
   Tier 0: utterance + actor_value_deltas + actions + updated_harmonics + new_memories
   Tier 1: utterance + actor_value_deltas + actions
-  Tier 2: actor_value_deltas + brief utterance if warranted
-  Tier 3: actor_value_deltas only (nudge dials, confirm or adjust)
+  Tier 2: actor_value_deltas + brief utterance if warranted + actions if its active_task calls for them
+  Tier 3: actor_value_deltas only (nudge dials, confirm or adjust) + actions if its active_task calls for them
 Field shapes (use exactly these):
   "agent_id": the agent's agent_id, copied exactly.
   "utterance": a string; leave it out when the agent does not speak.
   "actor_value_deltas": {{"Mood":3,"Confidence":2}} — integers: the NEW setting of each dial \
 you change, using the numeric codes above. Leave out dials you do not change. No fractions.
-  "actions": [{{"command":"MoveTo","target":"Whiterun"}}] — a command from ACTIONS above, \
-with an optional "target" and "item".
+  "actions": [{{"command":"<a command from your affordances>","target":"<optional>"}}] — \
+leave it out unless an action is really called for.
   "updated_harmonics": {{"base_vector":[...]}} — Tier 0 only; exactly {EMOTIONAL_DIM} numbers \
 with two decimals, in the axis order above. Give base_vector only; do not repeat buffers.
   "new_memories": [{{"text":"one short sentence"}}]
@@ -615,16 +617,16 @@ def _build_agent_block(
 ) -> dict[str, Any]:
     """Build a single agent block (Layer 2) scaled by tier AND urgency.
 
-    `affordance` (what only this NPC can do, e.g. perform music) rides in the Tier 0
-    and Tier 1 blocks — the tiers that may act. Tiers 2-3 only nudge dials.
+    `affordance` (the commands this NPC may use) rides in every tier's block, with the NPC's
+    active task when it has one: Tiers 2-3 mostly nudge dials, but they can be on an errand.
 
     Tier scaling (Living Doc §Agent Priority Paging):
       Tier 0 (Full): all fields — identity, full buffers, full history,
           private knowledge, emotional dynamics, state_history, task.
       Tier 1 (Abbreviated): base_vector + curvature (no buffer traces),
           recent events (last 5), dialogue_history (last 3), task.
-      Tier 2 (Minimal): base_vector only, recent events (last 2).
-      Tier 3+ (Stub): base_vector only. Nothing else.
+      Tier 2 (Minimal): base_vector, recent events (last 2), affordances, active task.
+      Tier 3+ (Stub): base_vector, affordances, active task. Nothing else.
 
     Curvature-driven truncation (urgency gradient) applies ON TOP of tier
     scaling for Tiers 0-1. Under crisis, even Tier 0 drops deep memory.
@@ -635,25 +637,35 @@ def _build_agent_block(
     buf = ctx.agent_buffers.get(agent_id)
 
     # --- Tier 3+: stub block (minimal token cost) ---
+    # It still carries its affordances and any task it is on: a background NPC can be on an errand.
     if tier >= 3:
-        return {
-            "agent_id": agent_id,
-            "tier": tier,
-            "ticks_since_last_action": scheduled.ticks_since_last_action,
-            "harmonic_state": _build_harmonic_data(agent_id, harmonic_state, tier),
-        }
-
-    # --- Tier 2: minimal block ---
-    if tier == 2:
-        recent_events = []
-        if buf:
-            recent_events = [e.raw_data for e in buf.events[-2:]]
         block: dict[str, Any] = {
             "agent_id": agent_id,
             "tier": tier,
             "ticks_since_last_action": scheduled.ticks_since_last_action,
             "harmonic_state": _build_harmonic_data(agent_id, harmonic_state, tier),
         }
+        if affordance:
+            block["affordances"] = affordance
+        if buf and buf.active_task:
+            block["active_task"] = buf.active_task
+        return block
+
+    # --- Tier 2: minimal block ---
+    if tier == 2:
+        recent_events = []
+        if buf:
+            recent_events = [e.raw_data for e in buf.events[-2:]]
+        block = {
+            "agent_id": agent_id,
+            "tier": tier,
+            "ticks_since_last_action": scheduled.ticks_since_last_action,
+            "harmonic_state": _build_harmonic_data(agent_id, harmonic_state, tier),
+        }
+        if affordance:
+            block["affordances"] = affordance
+        if buf and buf.active_task:
+            block["active_task"] = buf.active_task
         if recent_events:
             block["recent_events"] = recent_events
         return block

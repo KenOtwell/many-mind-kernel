@@ -296,3 +296,72 @@ class TestModelOutputTolerance:
         raw = json.dumps({"responses": [{"agent_id": "Lydia", "acts": ["Follow", "NotAnAct"]}]})
         out = expand_response(raw, ["Lydia"])
         assert [a.name for a in out[0].acts] == ["Follow"]
+
+
+# ---------------------------------------------------------------------------
+# Per-NPC whitelist: commands an agent was not offered are dropped and logged
+# ---------------------------------------------------------------------------
+
+class TestPerNpcWhitelist:
+    """expand_response(..., allowed=...): an NPC may only use the commands in its own affordances."""
+
+    ALLOWED = {"Lydia": frozenset({"Talk", "Follow", "FreeRoam"})}
+
+    def _raw(self, **entry) -> str:
+        return json.dumps({"responses": [{"agent_id": "Lydia", "utterance": "Aye.", **entry}]})
+
+    def test_offered_commands_pass_in_both_schemas(self):
+        raw = self._raw(actions=[{"command": "Follow", "target": "Player"}],
+                        acts=[{"name": "FreeRoam", "category": "effector"}])
+        out = expand_response(raw, ["Lydia"], allowed=self.ALLOWED)[0]
+        assert [a.command for a in out.actions] == ["Follow"]
+        assert [a.name for a in out.acts] == ["FreeRoam"]
+
+    def test_a_command_not_offered_is_dropped_from_actions_and_acts(self):
+        raw = self._raw(actions=[{"command": "Follow"}, {"command": "Attack", "target": "Mikael"}],
+                        acts=[{"name": "PlaySong", "arguments": {"target": "Lute"}}, {"name": "Talk"}])
+        out = expand_response(raw, ["Lydia"], allowed=self.ALLOWED)[0]
+        assert [a.command for a in out.actions] == ["Follow"]
+        assert [a.name for a in out.acts] == ["Talk"]
+
+    def test_the_drop_is_logged_with_agent_command_and_target(self, caplog):
+        raw = self._raw(actions=[{"command": "Attack", "target": "Mikael"}])
+        with caplog.at_level("WARNING", logger="progeny.src.response_expander"):
+            expand_response(raw, ["Lydia"], allowed=self.ALLOWED)
+        assert any("Dropped disallowed action for Lydia: Attack -> Mikael" in r.message for r in caplog.records)
+
+    def test_a_command_nobody_knows_is_logged_too_when_a_whitelist_is_in_force(self, caplog):
+        raw = self._raw(actions=[{"command": "FlyToMoon"}])
+        with caplog.at_level("WARNING", logger="progeny.src.response_expander"):
+            out = expand_response(raw, ["Lydia"], allowed=self.ALLOWED)[0]
+        assert out.actions == []
+        assert any("FlyToMoon" in r.message for r in caplog.records)
+
+    def test_perceptual_and_cognitive_acts_are_not_effectors_and_pass(self):
+        raw = self._raw(acts=[{"name": "Notice", "category": "perceptual"},
+                              {"name": "Ponder", "category": "cognitive"}])
+        out = expand_response(raw, ["Lydia"], allowed={"Lydia": frozenset()})[0]
+        assert [a.name for a in out.acts] == ["Notice", "Ponder"]
+
+    def test_the_utterance_and_dials_are_untouched(self):
+        raw = self._raw(actor_value_deltas={"Mood": 3}, actions=[{"command": "Attack"}])
+        out = expand_response(raw, ["Lydia"], allowed={"Lydia": frozenset()})[0]
+        assert out.utterance == "Aye." and out.actor_value_deltas.Mood == 3 and out.actions == []
+
+    def test_an_agent_missing_from_the_mapping_may_use_no_commands(self):
+        out = expand_response(self._raw(actions=[{"command": "Talk"}]), ["Lydia"], allowed={})[0]
+        assert out.actions == []
+
+    def test_no_mapping_means_no_per_npc_check(self):
+        out = expand_response(self._raw(actions=[{"command": "Attack"}]), ["Lydia"])[0]
+        assert [a.command for a in out.actions] == ["Attack"]
+
+    def test_each_agent_is_checked_against_its_own_list(self):
+        raw = json.dumps({"responses": [
+            {"agent_id": "Lydia", "actions": [{"command": "Attack"}]},
+            {"agent_id": "Mikael", "actions": [{"command": "PlaySong"}, {"command": "Attack"}]},
+        ]})
+        allowed = {"Lydia": frozenset({"Attack"}), "Mikael": frozenset({"PlaySong"})}
+        out = expand_response(raw, ["Lydia", "Mikael"], allowed=allowed)
+        assert [a.command for a in out[0].actions] == ["Attack"]
+        assert [a.command for a in out[1].actions] == ["PlaySong"]

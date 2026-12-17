@@ -86,6 +86,13 @@ class IdentityKernel:
         parts.extend(t for t in self.tags if t)
         return ", ".join(parts)
 
+    def reference_descriptor(self) -> dict[str, str]:
+        """Occupation, race and gender as strings (empty when unknown): what a player can point at an NPC by.
+
+        Used to resolve a description such as "the innkeeper" to one NPC; see conversation_partner.
+        """
+        return {key: str(self.public.get(key) or "") for key in ("occupation", "race", "gender")}
+
     def tone(self) -> str:
         """Public communication tone (from communicationStyle), or ''.
 
