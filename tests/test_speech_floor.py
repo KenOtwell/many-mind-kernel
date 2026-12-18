@@ -101,6 +101,159 @@ class TestWebSocketFrames:
         assert not any("Unknown WS frame" in r.message for r in caplog.records)
 
 
+def _busy() -> dict:
+    return {"free": False, "since": NOW.isoformat(), "reason": "line delivered"}
+
+
+def _free() -> dict:
+    return {"free": True, "since": NOW.isoformat(), "reason": "lines finished"}
+
+
+class TestFloorIsUnknownUntilFalconSays:
+    """May Progeny speak? Only when the link is up, the state is current, and it says free (2026-12-18)."""
+
+    def test_a_fresh_store_gives_no_permission(self):
+        floor = SpeechFloor()
+        assert floor.free  # the record, as before
+        assert not floor.link_up and not floor.known and not floor.can_speak
+
+    def test_a_new_connection_is_not_enough(self):
+        floor = SpeechFloor()
+        floor.connected()
+        assert floor.link_up and not floor.known and not floor.can_speak
+
+    def test_a_free_report_after_connecting_gives_permission(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_free())
+        assert floor.known and floor.can_speak
+
+    def test_a_busy_report_does_not(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_busy())
+        assert floor.known and not floor.can_speak
+
+    def test_a_dropped_link_withdraws_permission_but_keeps_the_record(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_free())
+        floor.disconnected()
+        assert not floor.can_speak and not floor.known and not floor.link_up
+        assert floor.free  # the last report, kept: NOT turned into a claim about now
+
+    def test_a_busy_record_is_not_forgotten_by_a_drop(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_busy())
+        floor.disconnected()
+        assert not floor.free and not floor.can_speak
+
+    def test_after_a_reconnect_the_old_state_is_not_trusted_until_falcon_announces(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_free())
+        floor.disconnected()
+        floor.connected()
+        assert floor.free and not floor.known and not floor.can_speak  # stale "free" is not a permission
+        floor.on_floor(_busy())  # Falcon's announcement: a line is still playing
+        assert floor.known and not floor.can_speak
+
+    def test_reset_clears_a_busy_floor_when_the_link_is_up(self):
+        floor = SpeechFloor()
+        floor.connected()
+        floor.on_floor(_busy())
+        floor.reset()
+        assert floor.free and floor.known and floor.can_speak
+
+    def test_reset_with_the_link_down_stays_unknown(self):
+        floor = SpeechFloor()
+        floor.reset()
+        assert floor.free and not floor.known and not floor.can_speak
+
+    def test_a_malformed_floor_frame_does_not_make_the_state_known(self):
+        floor = SpeechFloor()
+        floor.connected()
+        assert floor.on_floor({"nonsense": 1}) is None
+        assert not floor.known
+
+
+class TestWebSocketLifecycle:
+    async def test_the_floor_is_unknown_while_connected_until_falcon_announces_then_unknown_again(
+            self, monkeypatch):
+        store = SpeechFloor()
+        monkeypatch.setattr(progeny_routes, "_speech_floor", store)
+        seen: list[tuple[bool, bool, bool]] = []
+
+        class Spy(FakeWebSocket):
+            async def receive_text(self):
+                seen.append((store.link_up, store.known, store.can_speak))
+                return await super().receive_text()
+
+        ws = Spy([{"type": "floor", "data": _free()}])
+        await progeny_routes.ws_channel(ws)
+        assert seen[0] == (True, False, False)    # connected, nothing announced yet
+        assert seen[1] == (True, True, True)      # Falcon announced a free floor
+        assert not store.link_up and not store.known and not store.can_speak  # link ended
+        assert store.free                         # the last report is kept as a record
+
+    async def test_a_crash_in_the_receive_loop_still_marks_the_link_down(self, monkeypatch):
+        store = SpeechFloor()
+        monkeypatch.setattr(progeny_routes, "_speech_floor", store)
+
+        class Broken(FakeWebSocket):
+            async def receive_text(self):
+                raise ValueError("boom")
+
+        await progeny_routes.ws_channel(Broken([]))
+        assert not store.link_up
+
+
+class TestSessionResetReachesTheFloor:
+    @staticmethod
+    async def _post(package: TickPackage) -> None:
+        from httpx import ASGITransport, AsyncClient
+        from progeny.api.server import app
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/ingest", content=package.model_dump_json(),
+                                     headers={"Content-Type": "application/json"})
+        assert resp.status_code == 200
+
+    @staticmethod
+    def _tick(event_type: str) -> TickPackage:
+        return TickPackage(events=[TypedEvent(event_type=event_type, local_ts="t", game_ts=1.0,
+                                              raw_data="1.0.0")])
+
+    @staticmethod
+    def _busy_store(monkeypatch) -> SpeechFloor:
+        store = SpeechFloor()
+        store.connected()
+        store.on_floor(_busy())
+        monkeypatch.setattr(progeny_routes, "_speech_floor", store)
+        monkeypatch.setattr(progeny_routes, "_accumulator", EventAccumulator())
+        return store
+
+    async def test_init_wipe_and_playerdied_clear_a_busy_floor(self, monkeypatch):
+        for event_type in ("init", "wipe", "playerdied"):
+            store = self._busy_store(monkeypatch)
+            assert not store.can_speak
+            await self._post(self._tick(event_type))
+            assert store.can_speak, event_type
+
+    async def test_other_events_leave_the_floor_alone(self, monkeypatch):
+        store = self._busy_store(monkeypatch)
+        await self._post(self._tick("location"))
+        await self._post(self._tick("waitstart"))
+        assert not store.free
+
+    async def test_a_reset_also_forgets_old_settlements(self, monkeypatch):
+        store = self._busy_store(monkeypatch)
+        turn = uuid4()
+        store.on_settlement(_settlement(turn))
+        await self._post(self._tick("init"))
+        assert store.settlement_for(turn, "Lydia") is None
+
+
 class TestScene:
     @staticmethod
     def _scene() -> SceneSnapshot:

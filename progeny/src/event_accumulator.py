@@ -17,7 +17,9 @@ from typing import Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
 from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
-from progeny.src.conversation_partner import ConversationPartner, parse_beings, parse_participants
+from progeny.src.conversation_partner import (
+    Being, ConversationPartner, parse_being_list, parse_participants,
+)
 from progeny.src.fact_pool import NpcBitIndex
 
 from typing import TYPE_CHECKING
@@ -30,6 +32,14 @@ _DIALOGUE_TYPES: frozenset[str] = frozenset({"chat", "_speech"})
 
 # IDs that are never NPC agents — skip buffer creation and adoption
 _NON_AGENT_IDS: frozenset[str] = frozenset({"Player", ""})
+
+# Events that are data about the game, not things that happened in the scene. They are never routed to an
+# agent, never become a fact, and never reach the prompt as a `shared_events` line.
+#   playerinfo  the player character ({name, race, level}), sent once per load; Falcon also stamps the name
+#               on every tick as TickPackage.player_name.
+#   mmk_scene   the scene poll. Falcon puts it in TickPackage.scene and does not send it as an event; this
+#               is the guard if one ever arrives as an event.
+_DATA_ONLY_TYPES: frozenset[str] = frozenset({"playerinfo", "mmk_scene"})
 
 
 def _is_placeholder_name(name: object) -> bool:
@@ -157,6 +167,9 @@ class TurnContext:
     # The _speech context that says who the player is addressing for THIS turn (see
     # EventAccumulator._addressing_context); None when there is none.
     addressing_context: dict | None = None
+    # Who is fighting and what is hostile right now (EventAccumulator.situation()): {"in_combat": [names],
+    # "hostile": [names]}, a key present only when it has someone. Shown to every NPC in the shared scene.
+    situation: dict[str, list[str]] = field(default_factory=dict)
 
 
 class EventAccumulator:
@@ -200,8 +213,14 @@ class EventAccumulator:
         # text: it arrives as TickPackage.scene, not as an event. None when the poller is not running
         # or its last report was stale. Nothing reads it yet (partner stage 2 and the goal check will).
         self.scene: Optional[SceneSnapshot] = None
-        # NPCs the game lists as in range (latest `infonpc`), {name: far_away}; None = never seen one.
+        # Everyone the game lists as in range (latest `infonpc`), with far-away and status; None = never
+        # seen one. `_earshot_beings` is the same list as {name: far_away}.
+        self._beings: Optional[list[Being]] = None
         self._earshot_beings: Optional[dict[str, bool]] = None
+        # Names the game has marked "(dead)". They are taken out of the active agent list (no turns, no
+        # prompt presence) until a later `infonpc` lists them without the mark, or the session resets.
+        # Kept across ticks: a body that drops out of range stays dead.
+        self._dead: set[str] = set()
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
         # NPC's affordance properties (progeny/src/affordances.py). Cleared with the session.
         self._registrations: dict[str, dict] = {}
@@ -223,27 +242,31 @@ class EventAccumulator:
         Tracks presence changes (entered/exited NPCs) for the recognition
         bootstrap. Returns a TurnContext if player input was detected.
         """
+        # The dead (marked by earlier `infonpc` lists) are not agents: take them out of the active list
+        # before anything reads it. An `infonpc` in THIS tick can add more; that is applied after the loop.
+        active_ids = [n for n in package.active_npc_ids if n not in self._dead]
+
         # Detect presence changes before updating active IDs
-        current_set = set(package.active_npc_ids)
+        current_set = set(active_ids)
         self._presence_entered = sorted(current_set - self._prev_active_npc_ids)
         self._presence_exited = sorted(self._prev_active_npc_ids - current_set)
         self._prev_active_npc_ids = current_set
 
-        self._active_npc_ids = package.active_npc_ids
+        self._active_npc_ids = active_ids
         has_player_input = False
         if package.player_name and package.player_name.strip():
             self.player_name = package.player_name.strip()
         self.scene = package.scene  # replaced every tick: a missing scene means "no fresh poll"
 
         # Coarse earshot: all active NPCs in loaded cells can hear each other
-        self._update_coarse_earshot(package.active_npc_ids)
+        self._update_coarse_earshot(active_ids)
 
         # Present NPCs for fact propagation (player + all active)
-        present_ids = ["Player"] + list(package.active_npc_ids)
+        present_ids = ["Player"] + list(active_ids)
 
         # Register new NPCs in fact pool and give them lore
         if self._fact_pool is not None:
-            for npc_id in package.active_npc_ids:
+            for npc_id in active_ids:
                 if self._fact_pool.bit_index.get(npc_id) is None:
                     self._fact_pool.bit_index.get_or_assign(npc_id)
                     self._fact_pool.ensure_lore_bits(npc_id)
@@ -256,17 +279,22 @@ class EventAccumulator:
             if id(event) in duplicates:
                 continue
 
+            if event.event_type in _DATA_ONLY_TYPES:
+                if event.event_type == "playerinfo":
+                    name = str((event.parsed_data or {}).get("name") or "").strip()
+                    if name:  # the game's own report of the player's name
+                        self.player_name = name
+                continue
+
             # The game closes a conversation: forget the partner if it was one of the participants.
             if event.event_type == "infonpc_close":
                 self.partner.end_conversation(parse_participants(event.raw_data, event.parsed_data))
-            # The game lists who is in range: a partner who is far away or no longer listed is out of earshot.
+            # The game lists who is in range, and who is dead, hostile or fighting. It is data about the
+            # scene, read here and shown to the NPCs through situation(), not a line of text of its own
+            # (it arrives every few seconds and would drown the real events).
             if event.event_type == "infonpc":
-                beings = parse_beings(event.raw_data, event.parsed_data)
-                if beings is not None:
-                    self._earshot_beings = beings
-                    held = self.partner.partner
-                    if held is not None and (held not in beings or beings[held]):
-                        self.partner.clear()
+                self._read_infonpc(event)
+                continue
             event_type = event.event_type
             if event_type.startswith("addnpc") and event.parsed_data and event.parsed_data.get("name"):
                 self._registrations[event.parsed_data["name"]] = event.parsed_data
@@ -339,10 +367,68 @@ class EventAccumulator:
             # Record fact for all significant events
             self._record_fact(event, present_ids)
 
+        # Anyone an `infonpc` in this tick marked dead leaves the active list now.
+        self._active_npc_ids = [n for n in self._active_npc_ids if n not in self._dead]
+
         # If player input detected, flush and return context
         if has_player_input and self._pending_player_input is not None:
             return self.flush_turn()
         return None
+
+    def _read_infonpc(self, event: TypedEvent) -> None:
+        """Apply one `infonpc` list: who is in earshot, who is dead, and who may stay a conversation partner.
+
+        The partner is released when they are far away, no longer listed, or dead. A name marked dead stays
+        dead (and out of the active list) until a later list shows it without the mark.
+        """
+        beings = parse_being_list(event.raw_data, event.parsed_data)
+        if beings is None:
+            return
+        self._beings = beings
+        in_range: dict[str, bool] = {}
+        all_dead: dict[str, bool] = {}  # two of one name (creatures): dead only if every one is
+        for being in beings:
+            in_range[being.name] = in_range.get(being.name, True) and being.far_away
+            all_dead[being.name] = all_dead.get(being.name, True) and "dead" in being.status
+        for name, dead in all_dead.items():
+            if dead:
+                if name not in self._dead:
+                    logger.info("%s is dead: removed from the active agents", name)
+                self._dead.add(name)
+            else:
+                self._dead.discard(name)
+        self._earshot_beings = in_range
+        held = self.partner.partner
+        if held is not None and (held not in in_range or in_range[held] or held in self._dead):
+            self.partner.clear()
+
+    def situation(self) -> dict[str, list[str]]:
+        """Who is fighting and what is hostile, for the shared scene in the prompt.
+
+        in_combat: anyone the game lists as "(in combat)", plus any NPC the scene poll flags in combat.
+        hostile: the beings the game lists as "(hostile)" (a creature or a person), a repeated name shown
+        once with a count ("Bear x2"). The dead are never listed. A key is present only when it has someone.
+        Everything here is the game's own flag; nothing is inferred.
+        """
+        fighting: list[str] = []
+        hostile: dict[str, int] = {}
+        for being in self._beings or []:
+            if being.name in self._dead or "dead" in being.status:
+                continue
+            if "in combat" in being.status and being.name not in fighting:
+                fighting.append(being.name)
+            if "hostile" in being.status:
+                hostile[being.name] = hostile.get(being.name, 0) + 1
+        if self.scene is not None:
+            for npc in self.scene.npcs:
+                if npc.in_combat and npc.name not in self._dead and npc.name not in fighting:
+                    fighting.append(npc.name)
+        out: dict[str, list[str]] = {}
+        if fighting:
+            out["in_combat"] = fighting
+        if hostile:
+            out["hostile"] = [f"{name} x{n}" if n > 1 else name for name, n in hostile.items()]
+        return out
 
     def _is_non_agent(self, name: object) -> bool:
         """True for names that must never become an agent: the built-in set, placeholders, the player's name."""
@@ -360,7 +446,8 @@ class EventAccumulator:
         """
         if self._earshot_beings is None:
             return None
-        return frozenset(name for name, far in self._earshot_beings.items() if not far)
+        return frozenset(name for name, far in self._earshot_beings.items()
+                         if not far and name not in self._dead)
 
     def _addressing_context(self) -> dict | None:
         """The _speech context to resolve this turn's addressee from, or None.
@@ -408,6 +495,7 @@ class EventAccumulator:
                 exited=self._presence_exited,
             ),
             addressing_context=addressing_context,
+            situation=self.situation(),
         )
         # Clear tick-level buffers; agent buffers persist structure but clear events
         for buf in self._agent_buffers.values():
@@ -422,21 +510,33 @@ class EventAccumulator:
         agent_id: str,
         utterance: str,
         harmonic_state: "HarmonicState | None" = None,
+        felt: "list[float] | None" = None,
+        unsaid: str = "",
     ) -> None:
         """Record LLM-generated output into agent's dialogue history and
         the shared group timeline.
 
+        `unsaid` is a cut-off line's private note of what it had still to say: it is added to the speaker's
+        own history entry only (marked `interrupted`), never to the shared timeline. What the NPC does about
+        it is its own choice. It ages out with the entry when the verbatim window slides.
+
         Behavior adoption: adopted as the agent's own output (role=assistant).
         felt_at_speaking carries the speaker's 15d fast buffer at output time,
         encoding the emotional state from which the utterance emerged. This
-        is the self-perspective: how it felt to say this.
+        is the self-perspective: how it felt to say this. `felt` is that vector
+        when it was captured earlier (a line remembered only after Falcon has
+        settled it, progeny/src/line_ledger.py); otherwise it is read from
+        `harmonic_state` now.
         """
         buf = self._get_or_create_buffer(agent_id)
         entry: dict = {"role": "assistant", "content": utterance}
-        if harmonic_state is not None:
+        if felt is None and harmonic_state is not None:
             felt = _felt_vector(harmonic_state, agent_id)
-            if felt:
-                entry["felt_at_speaking"] = felt
+        if felt:
+            entry["felt_at_speaking"] = felt
+        if unsaid:
+            entry["interrupted"] = True
+            entry["unsaid"] = unsaid
         buf.dialogue_history.append(entry)
         # Group timeline — everyone present heard this NPC speak.
         # No felt state here: this is the objective record, not the
@@ -720,7 +820,9 @@ class EventAccumulator:
         self._speech_earshot = None
         self._speech_earshot_ts = None
         self._player_speech_since_turn = False
+        self._beings = None
         self._earshot_beings = None
+        self._dead.clear()
         self._registrations.clear()
         self.scene = None
         self.partner.clear()

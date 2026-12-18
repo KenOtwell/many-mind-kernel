@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from typing import Any, Union
+from uuid import uuid4
 
 import json
 
@@ -30,7 +32,8 @@ from shared.schemas import (
 )
 from shared.constants import COLLECTION_NPC_MEMORIES, EMOTIONAL_DIM
 from mindcore import qdrant_wrapper
-from progeny.src.event_accumulator import EventAccumulator, TurnContext
+from progeny.src.event_accumulator import EventAccumulator, TurnContext, _felt_vector
+from progeny.src.line_ledger import LineLedger
 from progeny.src.game_clock import GameClock
 from progeny.src.lineage import Lineage
 from progeny.src.agent_scheduler import AgentScheduler, DispatchGroup, NpcScheduleInfo
@@ -54,7 +57,7 @@ from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
-from progeny.src.speech_floor import SpeechFloor
+from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
 from progeny.src import acquaintance
 from progeny.src import valence
 from progeny.src import social_goals
@@ -79,6 +82,14 @@ _fact_pool = FactPool()
 _accumulator = EventAccumulator(fact_pool=_fact_pool)
 # Falcon's speech-floor reports (WebSocket frames `floor` and `settlement`): a passive store.
 _speech_floor = SpeechFloor()
+# The NPCs' own lines, remembered only as far as Falcon says they were spoken (progeny/src/line_ledger.py).
+_own_lines = LineLedger()
+# Before a turn's prompt is built, how long to wait for Falcon to settle the lines still pending. Falcon cuts
+# lines off when the player speaks and reports it on its next 0.2 s poll, so the settlement can trail the tick
+# that carries the player's words. A line still unsettled after this is treated as unknown (not remembered).
+SETTLE_WAIT_SECONDS = float(os.environ.get("MMK_SETTLE_WAIT_SECONDS", "0.6"))
+# What a line that was cut off ends with, in the speaker's history and the shared timeline.
+CUT_OFF_MARK = "\u2014"
 _scheduler = AgentScheduler()
 _harmonic_state = HarmonicState()
 # Active (playthrough, chunk) identity that memory writes are stamped with. Stays
@@ -1031,15 +1042,23 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # Step 1: Accumulate events, detect turn boundary
     turn_context = _accumulator.ingest(package)
 
+    # A new session: Falcon has cleared its speech ledger (and sends no frame when it does), so nothing the
+    # old session had playing is still playing.
+    if any(e.event_type in SESSION_RESET_TYPES for e in package.events):
+        _speech_floor.reset()
+        _own_lines.reset()  # nothing the old session said is remembered; Falcon will never settle it
+
     # Sleep-time memory reconsolidation: a goodnight session event triggers an
     # offline pass (REM probe -> SWS reinterpret) over each known agent's
     # memories. Independent of the turn pipeline; returns an Ack (no turn).
     if _has_sleep_trigger(package):
+        await _commit_lines(wait=False)
         await _run_sleep_reconsolidation()
         return AckResponse(tick_id=tick_id)
 
     if turn_context is None:
         logger.debug("Tick %s: data-only, accumulated %d events", tick_id, len(package.events))
+        await _commit_lines(wait=False)  # remember the lines Falcon has settled since the last tick
         return AckResponse(tick_id=tick_id)
 
     # --- Turn trigger detected — full pipeline ---
@@ -1057,6 +1076,11 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
             "Tick %s: injecting %d prior remindings into prompt",
             tick_id, len(prior_remindings),
         )
+
+    # Remember the NPCs' last lines as far as they were spoken, BEFORE the player's words are recorded
+    # (so the history stays in the order things were said) and before any prompt is built. Waits briefly
+    # for Falcon's settlements: the player speaking is what cuts a line off.
+    await _commit_lines(wait=True)
 
     # Record player input in dialogue history for all active agents.
     # Pass harmonic_state so each NPC's felt_at_receiving is captured.
@@ -1316,38 +1340,28 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # the NPC the player spoke to goes first, the others keep their roster order.
     all_responses = _addressee_first(all_responses, turn_addressee)
 
-    # Record outputs into dialogue history (behavior adoption)
-    # Also write utterances to Qdrant via enrichment wrapper and set utterance_key
-    # for keys-over-wire: Falcon reads text by key instead of inline.
-    try:
-        qdrant_cli = progeny_qdrant.get_client()
-    except RuntimeError:
-        qdrant_cli = None
+    # What the NPCs said. When Falcon is reporting (link up and the floor announced) a line is only INTENDED
+    # here: it is registered, and remembered later as far as Falcon says it was spoken (see _commit_lines). When
+    # nothing reports playback there is no one to settle it, and it is remembered now, as it always was, with
+    # its Qdrant key for keys-over-wire.
+    turn_id = uuid4()  # Falcon names each line by (turn_id, agent_id) in its settlement
+    deferred = _speech_floor.link_up and _speech_floor.known
 
     # One game-clock reading stamps every response written this turn.
     response_ts = _game_clock.now()
     for resp in all_responses:
         if resp.utterance:
-            _accumulator.record_agent_output(
-                resp.agent_id, resp.utterance, harmonic_state=_harmonic_state)
-            # Write utterance to Qdrant, set utterance_key for Falcon
-            if qdrant_cli is not None:
-                try:
-                    key = await qdrant_wrapper.ingest(
-                        client=qdrant_cli,
-                        text=resp.utterance,
-                        collection=COLLECTION_NPC_MEMORIES,
-                        agent_id=resp.agent_id,
-                        # LLM output has no clock of its own: stamp it with the game
-                        # time of the turn that produced it (wall_ts is kept separately).
-                        game_ts=response_ts,
-                        event_type="response",
-                        extra_payload=_lineage.memory_stamp(response_ts),
-                    )
-                    if key:
-                        resp.utterance_key = key
-                except Exception as exc:
-                    logger.warning("Utterance write failed for %s (non-fatal): %s", resp.agent_id, exc)
+            if deferred:
+                _own_lines.register(
+                    turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
+                    listeners=tuple(turn_context.active_npc_ids),
+                    felt=_felt_vector(_harmonic_state, resp.agent_id))
+            else:
+                _accumulator.record_agent_output(
+                    resp.agent_id, resp.utterance, harmonic_state=_harmonic_state)
+                key = await _write_utterance_memory(resp.agent_id, resp.utterance, response_ts)
+                if key:
+                    resp.utterance_key = key
 
         _scheduler.record_action(resp.agent_id)
         # Extract SetCurrentTask (from acts, or legacy actions) → persist as active_task
@@ -1365,7 +1379,9 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # Phase 6e: propagate introductions — an NPC speaking to someone it has not
     # met reciprocally de-strangers them (hearsay + telling memories + a
     # symbolic identity fact), closing the acquaintance loop for both parties.
-    await _propagate_disclosures(all_responses, turn_context.active_npc_ids)
+    # (A deferred line does this when it is committed, as far as it was spoken.)
+    if not deferred:
+        await _propagate_disclosures(all_responses, turn_context.active_npc_ids)
 
     # Emotional adoption: agent's own words shift its state (bidirectional pipeline)
     outbound_deltas = emotional_delta.process_outbound(all_responses, _harmonic_state)
@@ -1445,11 +1461,78 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
 
     return TurnResponse(
         tick_id=tick_id,
+        turn_id=turn_id,
         responses=all_responses,
         processing_time_ms=elapsed_ms,
         model_used=model_used,
         llm_timings=timings,
     )
+
+
+# ---------------------------------------------------------------------------
+# The NPCs' own lines: remembered as far as they were spoken
+# ---------------------------------------------------------------------------
+
+async def _write_utterance_memory(agent_id: str, text: str, game_ts: float) -> str | None:
+    """Write an NPC's utterance to the Qdrant memory collection. Returns its point id, or None.
+
+    Non-fatal: without a Qdrant client or on an error the line is simply not stored.
+    """
+    try:
+        qdrant_cli = progeny_qdrant.get_client()
+    except RuntimeError:
+        return None
+    try:
+        return await qdrant_wrapper.ingest(
+            client=qdrant_cli,
+            text=text,
+            collection=COLLECTION_NPC_MEMORIES,
+            agent_id=agent_id,
+            # LLM output has no clock of its own: stamp it with the game
+            # time of the turn that produced it (wall_ts is kept separately).
+            game_ts=game_ts,
+            event_type="response",
+            extra_payload=_lineage.memory_stamp(game_ts),
+        )
+    except Exception as exc:
+        logger.warning("Utterance write failed for %s (non-fatal): %s", agent_id, exc)
+        return None
+
+
+async def _commit_lines(wait: bool) -> None:
+    """Remember the lines Falcon has settled, as far as they were spoken. Runs under the pipeline lock.
+
+    A line that was played is remembered whole, a cut-off line only up to what was spoken, and a line that was
+    never spoken, or whose fate is unknown, not at all: an NPC may then say it again, which is the way Ken wants
+    an interruption to fail (2026-12-18). Commits happen in the order the lines were said and stop at the first
+    one still waiting for its settlement.
+
+    `wait` is True right before a turn's prompt is built. Anything still pending then is settled by the player
+    speaking, whose settlement may trail the tick by up to Falcon's 0.2 s poll, so wait a moment for it; what is
+    still pending after that is unknown. Without `wait` only lines long past their estimated end are given up.
+    """
+    if wait:
+        if _own_lines.pending():
+            if _speech_floor.link_up:
+                await _own_lines.wait_resolved(SETTLE_WAIT_SECONDS)
+            _own_lines.give_up("no settlement before the next turn")
+    else:
+        _own_lines.expire_stale()
+
+    for line in _own_lines.take_committable():
+        text = line.committed_text
+        if not text:
+            logger.info("Line by %s not remembered (%s): %.60s", line.agent_id, line.status, line.text)
+            continue
+        if line.status != "played":
+            logger.info("Line by %s remembered only as far as it was spoken: %.60s", line.agent_id, text)
+        # A cut-off line ends in a dash in the history and the shared timeline (everyone heard it stop), and its
+        # speaker alone keeps a private note of what it had still to say. The Qdrant memory has the plain words.
+        shown = text + CUT_OFF_MARK if line.status == "cut_off" else text
+        _accumulator.record_agent_output(line.agent_id, shown, felt=line.felt, unsaid=line.unsaid)
+        await _write_utterance_memory(line.agent_id, text, line.game_ts)
+        await _propagate_disclosures(
+            [AgentResponse(agent_id=line.agent_id, utterance=text)], list(line.listeners))
 
 
 
@@ -1477,6 +1560,8 @@ async def ws_channel(websocket: WebSocket) -> None:
     """
     await websocket.accept()
     logger.info("Falcon WebSocket connected")
+    # The speech floor is unknown until Falcon announces it (it does so once after every connect).
+    _speech_floor.connected()
 
     async def _process_and_respond(pkg: TickPackage) -> None:
         """Process a tick in the background; send result when ready.
@@ -1524,7 +1609,9 @@ async def ws_channel(websocket: WebSocket) -> None:
                 continue
 
             if frame.get("type") == "settlement":
-                _speech_floor.on_settlement(frame.get("data") or {})
+                settlement = _speech_floor.on_settlement(frame.get("data") or {})
+                if settlement is not None:
+                    _own_lines.on_settlement(settlement)
                 continue
 
             if frame.get("type") != "tick":
@@ -1538,6 +1625,9 @@ async def ws_channel(websocket: WebSocket) -> None:
         logger.info("Falcon WebSocket disconnected")
     except Exception:
         logger.exception("WebSocket error")
+    finally:
+        # Whatever ends the link, the floor is no longer known to be current (the last report is kept).
+        _speech_floor.disconnected()
 
 
 @router.get("/health")

@@ -134,8 +134,8 @@ class TestInfoNpcClose:
         assert partner.end_conversation(participants) is True
         assert partner.partner is None
 
-    def test_raw_suffix_would_not_match_without_the_parser(self):
-        """Documents why the parser exists: the raw string yields a name that is no agent."""
+    def test_progeny_raw_fallback_strips_the_annotations_too(self):
+        """With no parsed data Progeny's own fallback gives the same clean names (it once kept the suffix)."""
         from progeny.src.conversation_partner import parse_participants
 
-        assert "Bryst" not in parse_participants("Bryst (far away)//Ken", None)
+        assert parse_participants("Bryst (far away)//Ken", None) == ["Bryst", "Ken"]

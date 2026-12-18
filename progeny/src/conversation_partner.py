@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Mapping, NamedTuple
 
 # 0 (default) = no idle timeout: the partner stays until something releases them.
 DEFAULT_IDLE_SECONDS = float(os.environ.get("MMK_PARTNER_IDLE_SECONDS", "0"))
@@ -205,45 +205,95 @@ def resolve_with_partner(partner: ConversationPartner, resolved: tuple[str | Non
 # Wire samples
 # ---------------------------------------------------------------------------
 
+# The DLL puts a parenthesised status after a name; its string table has exactly these six (Falcon's
+# `event_parsers` strips the same set). Only they are removed, so a name that merely contains parentheses
+# is left alone. Seen on the wire so far: "far away" and "hostile" (several can follow one name).
+_ANNOTATION = re.compile(r"\s*\((busy|dead|far away|hostile|in combat|looking at)\)\s*$", re.IGNORECASE)
+
+
+def split_annotations(token: str) -> tuple[str, list[str]]:
+    """'Bear (hostile) (far away)' -> ('Bear', ['hostile', 'far away']); 'Bryst' -> ('Bryst', []).
+
+    Annotations come back lowercased, in wire order. This is the raw-string fallback for when Falcon sent
+    no parsed data; Falcon's own parser does the same split.
+    """
+    name = (token or "").strip()
+    notes: list[str] = []
+    while True:
+        m = _ANNOTATION.search(name)
+        if not m:
+            break
+        notes.append(m.group(1).lower())
+        name = name[: m.start()].strip()
+    notes.reverse()
+    return name, notes
+
+
 def parse_participants(raw_data: str = "", parsed_data: dict | None = None) -> list[str]:
-    """Names in an `infonpc_close` event, e.g. "Deem-Ja/Bryst//Ken" -> ["Deem-Ja", "Bryst", "Ken"]."""
+    """Names in an `infonpc_close` event, e.g. "Deem-Ja/Bryst//Ken" -> ["Deem-Ja", "Bryst", "Ken"].
+
+    Status annotations ("Bryst (far away)") are removed from the names.
+    """
     if isinstance(parsed_data, dict):
         for key in ("participants", "npcs", "names"):
             value = parsed_data.get(key)
             if isinstance(value, (list, tuple)):
                 return [str(v).strip() for v in value if str(v).strip()]
-    return [p.strip() for p in (raw_data or "").split("/") if p.strip()]
+    names = (split_annotations(p)[0] for p in (raw_data or "").split("/"))
+    return [n for n in names if n]
 
 
-_FAR_AWAY = " (far away)"
 _BEINGS_PREFIX = re.compile(r"^\(?\s*beings in range:", re.IGNORECASE)
 
 
-def parse_beings(raw_data: str = "", parsed_data: dict | None = None) -> dict[str, bool] | None:
-    """The NPCs the game lists as in range, as {name: far_away}; None when the event cannot be read.
+class Being(NamedTuple):
+    """One entry of the game's `infonpc` list: who, whether they are far away, and any other status."""
+    name: str
+    far_away: bool
+    status: frozenset[str]  # lowercased: busy, dead, hostile, in combat, looking at (never "far away")
 
-    Falcon's parser gives {"beings": [{"name", "far_away"}, ...]}; the raw form (a June 2026 sample) is
-    "(beings in range:Bryst,Deem-Ja (far away),)".
+
+def parse_being_list(raw_data: str = "", parsed_data: dict | None = None) -> list[Being] | None:
+    """Every being the game lists as in range, in wire order; None when the event cannot be read.
+
+    Falcon's parser gives {"beings": [{"name", "far_away"[, "status"]}, ...]}, where `status` holds any
+    annotation other than "far away". The raw form (a June 2026 sample) is
+    "(beings in range:Bryst,Deem-Ja (far away),Bear (hostile),)". Two of the same creature are two entries.
     """
     if isinstance(parsed_data, dict) and isinstance(parsed_data.get("beings"), (list, tuple)):
-        out: dict[str, bool] = {}
+        beings: list[Being] = []
         for being in parsed_data["beings"]:
             if isinstance(being, dict) and str(being.get("name", "")).strip():
-                out[str(being["name"]).strip()] = bool(being.get("far_away"))
-        return out
+                notes = being.get("status") or []
+                status = frozenset(str(n).strip().lower() for n in notes if str(n).strip()) \
+                    if isinstance(notes, (list, tuple)) else frozenset()
+                beings.append(Being(str(being["name"]).strip(), bool(being.get("far_away")),
+                                    status - {"far away"}))
+        return beings
     m = _BEINGS_PREFIX.match(raw_data or "")
     if not m:
         return None
     body = raw_data[m.end():].strip()
     if body.endswith(")") and body.count(")") > body.count("("):
-        body = body[:-1].strip()  # the wrapper's closing parenthesis, not the one in "(far away)"
-    out = {}
+        body = body[:-1].strip()  # the wrapper's closing parenthesis, not the one closing a status
+    beings = []
     for token in body.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        far = token.lower().endswith(_FAR_AWAY.strip().lower())
-        name = token[: -len(_FAR_AWAY.strip())].strip() if far else token
+        name, notes = split_annotations(token)
         if name:
-            out[name] = far
+            beings.append(Being(name, "far away" in notes, frozenset(notes) - {"far away"}))
+    return beings
+
+
+def parse_beings(raw_data: str = "", parsed_data: dict | None = None) -> dict[str, bool] | None:
+    """The NPCs the game lists as in range, as {name: far_away}; None when the event cannot be read.
+
+    A name listed twice counts as far away only if every entry is. Status annotations are dropped here;
+    parse_being_list() keeps them.
+    """
+    beings = parse_being_list(raw_data, parsed_data)
+    if beings is None:
+        return None
+    out: dict[str, bool] = {}
+    for being in beings:
+        out[being.name] = out.get(being.name, True) and being.far_away
     return out

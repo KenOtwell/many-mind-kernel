@@ -110,9 +110,15 @@ PROMPT STRUCTURE:
     group_display: each NPC's observable demeanor (their emotional "face").
     Axes ({EMOTIONAL_DIM} values, this order): {_AXIS_LEGEND}. Every base_vector, demeanor \
 and updated_harmonics.base_vector uses this order. Tension = how volatile they appear.
+    combat (only when it applies): in_combat lists who is fighting right now, hostile lists \
+hostile creatures or people in range ("Bear x2" = two of them). Everyone present can see it; \
+react to it as your agent would.
   agents[]: private per-agent data — their inner state, memories, goals.
     Only YOU (as that agent's mind) see their full internal state.
     Other agents see only the group_display surface.
+    An entry in an agent's dialogue_history marked interrupted ends in a dash: that agent was cut \
+off. Its unsaid field is what it had still to say; nobody else can see it. Pick it up again, change \
+it, or let it go, as that agent would.
 
 SPEAKING ROLES:
   Each agent has a speaking_role: "addressee", "bystander", or "group_addressed".
@@ -545,7 +551,8 @@ def _build_group_context_fresh(
 
     Fields: present_npcs, shared_recent (verbatim tier — NPC speech only,
     player input excluded), shared_events (world events this tick),
-    group_display (harmonic fast buffers of all present NPCs).
+    group_display (harmonic fast buffers of all present NPCs), combat
+    (who is fighting and what is hostile; present only when someone is).
     shared_recent is urgency-gated: stripped under crisis so agents focus
     on the immediate tactical situation, not conversation history.
     """
@@ -563,6 +570,11 @@ def _build_group_context_fresh(
     group_display = _build_group_display(present_ids, harmonic_state, emotional_deltas)
     if group_display:
         group["group_display"] = group_display
+
+    # Who is fighting and what is hostile: the game's own flags, in the tick-fresh layer because they
+    # change from tick to tick (the stable layer must stay byte-identical for prefix reuse).
+    if ctx.situation:
+        group["combat"] = dict(ctx.situation)
 
     return group
 
