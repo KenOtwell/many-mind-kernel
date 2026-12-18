@@ -668,7 +668,7 @@ def _build_agent_block(
     if tier == 2:
         recent_events = []
         if buf:
-            recent_events = [e.raw_data for e in buf.events[-2:]]
+            recent_events = [e.raw_data for e in buf.unread()[-2:]]
         block = {
             "agent_id": agent_id,
             "tier": tier,
@@ -687,7 +687,7 @@ def _build_agent_block(
     if tier == 1:
         recent_events = []
         if buf:
-            recent_events = [e.raw_data for e in buf.events[-5:]]
+            recent_events = [e.raw_data for e in buf.unread()[-5:]]
         memory = buf.memory if buf else TieredMemory()
 
         block = {
@@ -725,7 +725,7 @@ def _build_agent_block(
     # --- Tier 0: full block (with curvature-driven truncation) ---
     recent_events = []
     if buf:
-        recent_events = [e.raw_data for e in buf.events[-10:]]
+        recent_events = [e.raw_data for e in buf.unread()[-10:]]
 
     memory = buf.memory if buf else TieredMemory()
     harmonic_data = _build_harmonic_data(agent_id, harmonic_state, tier)

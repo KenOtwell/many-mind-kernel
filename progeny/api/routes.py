@@ -3,12 +3,14 @@ Progeny API routes.
 
 POST /ingest  — the spine. Accepts TickPackage from Falcon, orchestrates
                the full cognitive pipeline, returns TurnResponse or AckResponse.
+GET  /ws      — the same pipeline over the persistent Falcon link, one frame per NPC.
 GET  /health  — liveness + LLM connectivity check.
 
-Parallel dispatch: the scheduler partitions the roster into dispatch groups
-(solo calls for Tier 0 agents, batch calls for lower tiers). Each group
-runs its own prompt → LLM → expand pipeline concurrently via asyncio.gather.
-All groups share the same system prompt + world state prefix for KV cache reuse.
+One NPC at a time: the scheduler partitions the roster into dispatch groups (solo calls for Tier 0
+agents, batch calls for lower tiers). A player's turn fires the groups one after another, the addressee's
+first, and each result goes out the moment it is ready. Every group's prompt shares the same system
+prompt + stable world-state prefix for KV cache reuse, and is built at fire time so the NPC fired second
+sees what the first one just did. The pipeline lock is never held across an LLM call.
 """
 from __future__ import annotations
 
@@ -16,8 +18,9 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, Union
-from uuid import uuid4
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Union
+from uuid import UUID, uuid4
 
 import json
 
@@ -57,6 +60,7 @@ from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
+from progeny.src import round_policy
 from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
 from progeny.src import acquaintance
 from progeny.src import valence
@@ -126,14 +130,17 @@ _lifecycle = LifecycleStore()
 # the input of retrieval by exactly one tick.
 _reminding_queue: dict[str, MemoryBundle] = {}
 
-# Pipeline serialization lock
-# through mutable state (_accumulator, _harmonic_state, _scheduler).
-# Within a single tick, parallel dispatch groups still run concurrently
-# via asyncio.gather (they only read shared state during LLM calls).
-# Future: the pipelined context_manager/llm_executor split will allow
-# overlapping Stage A (next tick's context) with Stage B (current LLM gen)
-# while keeping state mutations serial.
+# Pipeline serialization lock: protects the mutable state (_accumulator, _harmonic_state, _scheduler, the
+# line ledger). It is held to accumulate a tick, to prepare a round, to build an NPC's prompt and to apply
+# its result, and NEVER across an LLM call: data ticks and Falcon's settlements are handled while the
+# model generates.
 _pipeline_lock = asyncio.Lock()
+# Serializes player rounds, so two player lines cannot interleave their NPCs. Data ticks never take it.
+_round_lock = asyncio.Lock()
+# The round whose NPCs are being fired right now (None between rounds). A new player line aborts it.
+_active_round: "_Round | None" = None
+# When each NPC last fired: the staleness half of the round policy (progeny/src/round_policy.py).
+_fire_log = round_policy.FireLog()
 
 
 # ---------------------------------------------------------------------------
@@ -875,23 +882,17 @@ async def _bootstrap_identities_for_new_npcs(turn_context: TurnContext) -> None:
 # Per-group pipeline: prompt → LLM → expand
 # ---------------------------------------------------------------------------
 
-async def _run_group(
+def _build_group_messages(
     group: DispatchGroup,
     turn_context: TurnContext,
     all_active_npc_ids: list[str],
     emotional_deltas: dict | None = None,
     memory_bundles: dict[str, MemoryBundle] | None = None,
     stable_prefix: str | None = None,
-    n_keep: int = 0,
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
-) -> tuple[list[AgentResponse], GenerateResult | None]:
-    """
-    Execute the full pipeline for one dispatch group.
-
-    stable_prefix: pre-serialized Layer 1a JSON (built once, shared across groups).
-    n_keep: tokens to pin in KV cache (system + Layer 1a).
-    Returns (agent_responses, generate_result). On LLM error returns empty + None.
-    """
+) -> tuple[list[dict[str, str]], dict[str, frozenset[str]]]:
+    """The prompt for one dispatch group, and the commands each of its NPCs may use. Reads live state: call it
+    under _pipeline_lock, right before the generation, so the prompt shows what the NPCs just did."""
     identities: dict[str, Any] = {}
     npc_affordances: dict[str, dict[str, Any]] = {}
     allowed: dict[str, frozenset[str]] = {}
@@ -919,20 +920,59 @@ async def _run_group(
         addressee_id=addressee_id,
         affordances=npc_affordances or None,
     )
+    return messages, allowed
 
+
+async def _generate_group(
+    group: DispatchGroup,
+    messages: list[dict[str, str]],
+    allowed: dict[str, frozenset[str]],
+    turn_context: TurnContext,
+    all_active_npc_ids: list[str],
+    addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
+    n_keep: int = 0,
+) -> tuple[list[AgentResponse], GenerateResult | None]:
+    """LLM call and expansion for one dispatch group. Touches no pipeline state, so it runs without the lock.
+
+    n_keep: tokens to pin in KV cache (system + Layer 1a). On an LLM error returns empty responses + None.
+    """
     try:
         result = await llm_client.generate(messages, n_keep=n_keep)
     except LLMError as exc:
         logger.error("Group %s: LLM error — %s", group.label, exc)
         # Graceful degradation: empty responses for this group
-        empty = [AgentResponse(agent_id=aid) for aid in group.agent_ids]
-        return empty, None
+        return [AgentResponse(agent_id=aid) for aid in group.agent_ids], None
 
     agent_responses = response_expander.expand_response(
         result.content, group.agent_ids, allowed=allowed,
         one_sentence=_one_sentence_ids(group, turn_context, addressee_id, all_active_npc_ids),
     )
     return agent_responses, result
+
+
+async def _run_group(
+    group: DispatchGroup,
+    turn_context: TurnContext,
+    all_active_npc_ids: list[str],
+    emotional_deltas: dict | None = None,
+    memory_bundles: dict[str, MemoryBundle] | None = None,
+    stable_prefix: str | None = None,
+    n_keep: int = 0,
+    addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
+) -> tuple[list[AgentResponse], GenerateResult | None]:
+    """
+    Execute the full pipeline for one dispatch group: prompt -> LLM -> expand.
+
+    stable_prefix: pre-serialized Layer 1a JSON (built once, shared across groups).
+    n_keep: tokens to pin in KV cache (system + Layer 1a).
+    Returns (agent_responses, generate_result). On LLM error returns empty + None.
+    (The round itself builds and generates separately, so it can release the pipeline lock in between.)
+    """
+    messages, allowed = _build_group_messages(
+        group, turn_context, all_active_npc_ids, emotional_deltas, memory_bundles,
+        stable_prefix, addressee_id)
+    return await _generate_group(group, messages, allowed, turn_context, all_active_npc_ids,
+                                 addressee_id, n_keep=n_keep)
 
 
 def _one_sentence_ids(group: DispatchGroup, turn_context: TurnContext, addressee_id: Any,
@@ -978,9 +1018,9 @@ def _effector_calls(resp: AgentResponse) -> list[tuple[str, str]]:
 
 def _aggregate_timings(results: list[GenerateResult | None]) -> LLMTimings:
     """
-    Aggregate timing data across parallel dispatch groups.
+    Aggregate timing data across the dispatch groups of a round.
 
-    Tokens are summed (total work). Wall times use max (parallel overlap).
+    The groups fire one after another, so tokens and wall times are both summed.
     """
     total_prompt_tok = 0
     total_prompt_ms = 0.0
@@ -992,9 +1032,9 @@ def _aggregate_timings(results: list[GenerateResult | None]) -> LLMTimings:
         if r is None:
             continue
         total_prompt_tok += r.prompt_tokens
-        total_prompt_ms = max(total_prompt_ms, r.prompt_ms)
+        total_prompt_ms += r.prompt_ms
         total_gen_tok += r.generated_tokens
-        total_gen_ms = max(total_gen_ms, r.generation_ms)
+        total_gen_ms += r.generation_ms
         total_cache_tok += r.cache_tokens
 
     prompt_tps = (total_prompt_tok / (total_prompt_ms / 1000.0)) if total_prompt_ms > 0 else 0.0
@@ -1014,21 +1054,54 @@ def _aggregate_timings(results: list[GenerateResult | None]) -> LLMTimings:
 @router.post("/ingest", response_model=Union[TurnResponse, AckResponse])
 async def ingest(package: TickPackage) -> TurnResponse | AckResponse:
     """
-    Ingest a TickPackage from Falcon.
+    Ingest a TickPackage from Falcon over HTTP.
 
-    Pipeline: accumulate → detect turn → schedule → dispatch groups →
-    parallel (prompt → LLM → expand) → merge → return.
+    The same pipeline as the WebSocket path, run to completion: the NPCs fire one after another, the
+    addressee first, and every response comes back merged in one TurnResponse. (The WebSocket path
+    sends each NPC's response as its own frame the moment it is ready; see ingest_tick.)
+    """
+    return await ingest_tick(package)
 
-    Serialized via _pipeline_lock: concurrent WebSocket ticks wait rather
-    than racing through mutable harmonic/accumulator/scheduler state.
-    Parallel dispatch groups within a single tick are unaffected.
+
+# Where a finished NPC's frame goes (the WebSocket sends it to Falcon). A sink that raises is dropped for
+# the rest of the round: the round itself carries on, because the state it changes must stay consistent.
+FrameSink = Callable[[TurnResponse], Awaitable[None]]
+
+
+async def ingest_tick(package: TickPackage, emit: FrameSink | None = None) -> TurnResponse | AckResponse:
+    """
+    Ingest a TickPackage: accumulate, and when the player spoke, play a round.
+
+    Three phases, so a slow LLM never blocks the data coming in:
+      1. accept (under _pipeline_lock): accumulate the events and detect the turn boundary. Every tick,
+         data-only ones included, goes through this and nothing more; it is quick.
+      2. prepare (under _round_lock, then _pipeline_lock): the state changes a player's turn makes before
+         any NPC is asked (record the player's words, emotional processing, retrieval, scheduling).
+      3. fire (under _round_lock): the NPCs, one after another, the addressee first. _pipeline_lock is
+         held only to build a prompt and to apply a result, never across an LLM call, so data ticks and
+         settlements are handled while the model is generating.
+
+    A player line ABORTS the round in flight (see _abort_active_round): its generation is cancelled, which
+    closes the connection to the model server and frees the slot at once, and the NPCs it had not yet
+    fired keep what they had not been shown (AgentBuffer.carry). _round_lock then lets the new round
+    start as soon as the old one has wound down. Who fires and how many is round_policy's decision.
+
+    emit: when given, each NPC's response is handed to it as a TurnResponse frame as soon as that NPC is
+    done (`final=False` on all but the last group's), and one empty `final=True` frame closes a round in
+    which nobody had anything to deliver. The return value is then only informational.
     """
     async with _pipeline_lock:
-        return await _ingest_inner(package)
+        accepted = await _accept_tick(package)
+    if isinstance(accepted, AckResponse):
+        return accepted
+    # The player spoke: whatever the NPCs were still working on is no longer what the scene needs.
+    _abort_active_round()
+    async with _round_lock:
+        return await _play_turn(accepted, package.tick_id, emit)
 
 
-async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
-    """Inner pipeline — runs under _pipeline_lock."""
+async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
+    """Phase 1, under _pipeline_lock: accumulate a tick. An Ack for a data-only tick, else the turn's context."""
     tick_id = package.tick_id
 
     # Event log: capture ALL inbound perception verbatim (every tick, not just
@@ -1047,6 +1120,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     if any(e.event_type in SESSION_RESET_TYPES for e in package.events):
         _speech_floor.reset()
         _own_lines.reset()  # nothing the old session said is remembered; Falcon will never settle it
+        _fire_log.reset()   # nobody has fired in the new session
 
     # Sleep-time memory reconsolidation: a goodnight session event triggers an
     # offline pass (REM probe -> SWS reinterpret) over each known agent's
@@ -1060,11 +1134,67 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
         logger.debug("Tick %s: data-only, accumulated %d events", tick_id, len(package.events))
         await _commit_lines(wait=False)  # remember the lines Falcon has settled since the last tick
         return AckResponse(tick_id=tick_id)
+    return turn_context
 
-    # --- Turn trigger detected — full pipeline ---
+
+
+async def _play_turn(turn_context: TurnContext, tick_id: Any, emit: FrameSink | None) -> TurnResponse:
+    """Phases 2 and 3 of a player's turn (see ingest_tick). Runs under _round_lock."""
+    async with _pipeline_lock:
+        rnd = await _prepare_round(turn_context, tick_id)
+    if rnd is None:
+        empty = TurnResponse(tick_id=tick_id, processing_time_ms=0, model_used="none")
+        await _send_frame(emit, empty)  # Falcon is holding the player's input for this tick: let it go
+        return empty
+    return await _fire_round(rnd, emit)
+
+
+@dataclass
+class _Round:
+    """What one player round needs once its preamble is done (built by _prepare_round, used by _fire_round)."""
+    tick_id: Any
+    turn_context: TurnContext
+    groups: list[DispatchGroup]            # in firing order: the addressee's group first
+    emotional_deltas: dict
+    memory_bundles: dict[str, MemoryBundle]
+    stable_prefix: str                     # Layer 1a, serialized once so every NPC's prompt shares its bytes
+    n_keep: int
+    addressee_id: str | None               # None: nobody in particular
+    start: float                           # monotonic, for processing_time_ms
+    turn_id: UUID = field(default_factory=uuid4)  # Falcon names each line (turn_id, agent_id); one per round
+    aborted: bool = False                  # the player spoke again: stop firing, drop what is in flight
+    generating: "asyncio.Task | None" = None   # the model call in flight, so an abort can cancel it
+    fired: set[str] = field(default_factory=set)  # NPCs whose result was applied (they have seen their events)
+
+
+def _abort_active_round() -> None:
+    """The player spoke: abort the round in flight, if there is one.
+
+    Cancelling the model call closes the HTTP connection, which makes llama-server drop the request and free its
+    slot (about 57 ms measured on 2026-12-05). A result that completes in the same instant is dropped too: an
+    aborted generation records nothing. Safe to call from anywhere on the event loop; it never blocks.
+    """
+    rnd = _active_round
+    if rnd is None or rnd.aborted:
+        return
+    rnd.aborted = True
+    if rnd.generating is not None and not rnd.generating.done():
+        rnd.generating.cancel()
+    logger.info("Tick %s: round aborted, the player spoke again", rnd.tick_id)
+
+
+async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | None:
+    """Phase 2, under _pipeline_lock: everything a player's turn changes before any NPC is asked.
+
+    Returns None when there is nobody to schedule.
+    """
     global _reminding_queue
-    start_ms = time.monotonic()
+    start = time.monotonic()
     logger.info("Tick %s: turn trigger — player: %s", tick_id, turn_context.player_input[:80])
+
+    # The snapshot was taken when the player spoke, perhaps while the round before this one was still
+    # finishing: take the carry (events an NPC has not been shown yet) as that round left it.
+    _accumulator.refresh_carry(turn_context)
 
     # Consume last tick's remindings — these become this tick's memory context.
     # The one-tick delay is the anti-recursion guard: retrieval results from
@@ -1082,10 +1212,15 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # for Falcon's settlements: the player speaking is what cuts a line off.
     await _commit_lines(wait=True)
 
-    # Record player input in dialogue history for all active agents.
+    # Who heard the player: only the NPCs in hearing range, whether or not they answer this turn. They get
+    # the line in their dialogue history now and, below, as a memory.
+    hearers = _accumulator.hearers_of_player(turn_context)
+
+    # Record player input in dialogue history for the NPCs who heard it.
     # Pass harmonic_state so each NPC's felt_at_receiving is captured.
     _accumulator.record_player_input(
-        turn_context.player_input, harmonic_state=_harmonic_state)
+        turn_context.player_input, harmonic_state=_harmonic_state,
+        hearers=hearers, addressing_context=turn_context.addressing_context)
 
     # Temporal decay: cool all agent buffers proportional to elapsed time.
     # Agents that haven't received events since last turn settle naturally.
@@ -1151,10 +1286,11 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
             # right now, after processing all inbound events this tick.
             reaction_vec = _harmonic_state.get_deviation(agent_id)
             for event in buf.events:
-                if event.raw_data:
+                text = _event_memory_text(event, turn_context.active_npc_ids)
+                if text:
                     await qdrant_wrapper.ingest(
                         client=qdrant_cli,
-                        text=event.raw_data,
+                        text=text,
                         collection=COLLECTION_NPC_MEMORIES,
                         agent_id=agent_id,
                         game_ts=event.game_ts,
@@ -1162,6 +1298,8 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                         emotional_override=reaction_vec,
                         extra_payload=_lineage.memory_stamp(event.game_ts),
                     )
+        # What the player said, in every hearer's memory (below), so it can come back later through retrieval.
+        await _remember_player_line(turn_context, hearers, qdrant_cli)
     except Exception as exc:
         logger.warning("RAW write pass failed (non-fatal): %s", exc)
 
@@ -1174,17 +1312,20 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # Position data comes from util_location_npc events (when available).
     # Collaboration status comes from agent buffers (active_task, follower).
     npc_info = _build_schedule_info(turn_context)
+    # Everyone present is a candidate (no cadence filter): the round policy below decides who fires and how
+    # many; the tier only decides how detailed an NPC's prompt block is.
     roster = _scheduler.schedule(
         turn_context.active_npc_ids,
         npc_info=npc_info,
         player_position=None,  # TODO: extract from util_location_npc events
+        apply_cadence=False,
     )
     if not roster:
         logger.warning("Tick %s: no agents to schedule", tick_id)
-        return TurnResponse(tick_id=tick_id, processing_time_ms=0, model_used="none")
+        return None
 
     all_agent_ids = [a.agent_id for a in roster]
-    logger.info("Tick %s: scheduled %d agents: %s", tick_id, len(roster), all_agent_ids)
+    logger.info("Tick %s: %d agents present: %s", tick_id, len(roster), all_agent_ids)
 
     # Capture current emotional deltas for prompt building
     emotional_deltas = {
@@ -1260,24 +1401,6 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # _reminding_queue. These will surface on the NEXT tick like all
     # other remindings. No special handling needed — the queue is unified.
 
-    # Step 3: Partition into dispatch groups
-    groups = _scheduler.plan_dispatch(roster)
-    logger.info(
-        "Tick %s: dispatching %d groups: %s",
-        tick_id, len(groups), [g.label for g in groups],
-    )
-
-    # Pre-serialize the stable Layer 1a prefix ONCE before the dispatch loop.
-    # All groups share identical Layer 1a bytes so the KV cache from group 1's
-    # LLM call covers it for groups 2–N. Compute n_keep to pin the prefix.
-    urg = prompt_formatter._urgency(emotional_deltas)
-    stable_prefix = prompt_formatter.build_shared_prefix(
-        turn_context, turn_context.active_npc_ids, _fact_pool, urg)
-    # n_keep = system message + stable prefix (4 chars/token heuristic)
-    _n_keep = (len(prompt_formatter.SYSTEM_PROMPT) + len(stable_prefix)) // 4
-    logger.debug("Tick %s: stable_prefix=%d chars, n_keep=%d",
-                 tick_id, len(stable_prefix), _n_keep)
-
     # Resolve the addressee ONCE against the whole roster, not per dispatch group: a group that
     # does not contain the addressee would otherwise build its NPCs as "group_addressed" (which
     # may speak) instead of "bystander".
@@ -1299,62 +1422,259 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     logger.info("Tick %s: addressee %s (partner %s)", tick_id, turn_addressee or "nobody in particular",
                 _accumulator.partner.partner)
 
-    # Step 4: Parallel execution — all groups run concurrently
-    group_tasks = [
-        _run_group(group, turn_context, turn_context.active_npc_ids,
-                   emotional_deltas, memory_bundles,
-                   stable_prefix=stable_prefix, n_keep=_n_keep,
-                   addressee_id=turn_addressee)
-        for group in groups
-    ]
-    group_results = await asyncio.gather(*group_tasks)
+    # Who fires this round: the addressee first, then the highest priority, up to the round size. The rest stay
+    # eligible (their staleness keeps growing) and keep what they have not been shown (AgentBuffer.carry).
+    chosen = round_policy.choose(_npc_signals(turn_context, all_agent_ids), turn_addressee)
+    fire_roster = [next(a for a in roster if a.agent_id == agent_id) for agent_id in chosen]
+    logger.info("Tick %s: round of %d from %d present: %s (waiting: %s)", tick_id, len(fire_roster),
+                len(roster), chosen, [a for a in all_agent_ids if a not in chosen] or "none")
 
-    # Step 5: Merge results in roster order + extract uncertainty
+    # Step 3: Partition the chosen NPCs into dispatch groups, the addressee's first.
+    groups = _addressee_group_first(_scheduler.plan_dispatch(fire_roster), turn_addressee)
+    logger.info(
+        "Tick %s: dispatching %d groups: %s",
+        tick_id, len(groups), [g.label for g in groups],
+    )
+
+    # Pre-serialize the stable Layer 1a prefix ONCE before the dispatch loop.
+    # All groups share identical Layer 1a bytes so the KV cache from group 1's
+    # LLM call covers it for groups 2–N. Compute n_keep to pin the prefix.
+    urg = prompt_formatter._urgency(emotional_deltas)
+    stable_prefix = prompt_formatter.build_shared_prefix(
+        turn_context, turn_context.active_npc_ids, _fact_pool, urg)
+    # n_keep = system message + stable prefix (4 chars/token heuristic)
+    _n_keep = (len(prompt_formatter.SYSTEM_PROMPT) + len(stable_prefix)) // 4
+    logger.debug("Tick %s: stable_prefix=%d chars, n_keep=%d",
+                 tick_id, len(stable_prefix), _n_keep)
+
+    return _Round(
+        tick_id=tick_id, turn_context=turn_context, groups=groups, emotional_deltas=emotional_deltas,
+        memory_bundles=memory_bundles, stable_prefix=stable_prefix, n_keep=_n_keep,
+        addressee_id=turn_addressee, start=start,
+    )
+
+
+def _event_memory_text(event: Any, active_npc_ids: list[str]) -> str:
+    """What an NPC's memory of a perceived event says, or "" for none.
+
+    A `_speech` event is stored as the line it carries ("Lydia said to Ken: ..."), not as the JSON envelope the
+    game sent (audio path, companions, distance). The PLAYER's own `_speech` is skipped here: it is remembered
+    once per hearer by _remember_player_line, so the addressee does not get it twice.
+    """
+    if event.event_type == "_speech" and event.parsed_data:
+        speaker = str(event.parsed_data.get("speaker") or "")
+        speech = str(event.parsed_data.get("speech") or "").strip()
+        if speaker not in active_npc_ids:
+            return ""  # the player: see _remember_player_line
+        if not speech:
+            return event.raw_data or ""
+        listener = str(event.parsed_data.get("listener") or "")
+        to = f" to {listener}" if listener and not _accumulator._is_non_agent(listener) else ""
+        return f"{speaker} said{to}: {speech}"
+    return event.raw_data or ""
+
+
+async def _remember_player_line(turn_context: TurnContext, hearers: list[str], qdrant_cli: Any) -> None:
+    """Write what the player said into the memory of every NPC who heard it, whether or not that NPC answers.
+
+    The NPCs a round does not fire still heard the player, and this is what makes it recallable for them later
+    (retrieval finds it when something similar comes up). Only NPCs in hearing range get it. The emotional key is
+    each NPC's own reaction (its deviation from baseline after the line landed), like every memory it forms.
+    """
+    text = (turn_context.player_input or "").strip()
+    if not text or not hearers:
+        return
+    speaker = _accumulator.player_name or "The player"
+    ctx = turn_context.addressing_context
+    faced = ctx.get("listener", "") if ctx is not None and ctx.get("speaker", "") not in turn_context.active_npc_ids else ""
+    to = f" to {faced}" if faced and faced in hearers else ""
+    heard = f"{speaker} said{to}: {text}"
+    now = _game_clock.now()
+    for agent_id in hearers:
+        await qdrant_wrapper.ingest(
+            client=qdrant_cli,
+            text=heard,
+            collection=COLLECTION_NPC_MEMORIES,
+            agent_id=agent_id,
+            game_ts=now,
+            event_type="player_speech",
+            emotional_override=_harmonic_state.get_deviation(agent_id),
+            # Who was there, for retrieval's referent boost (memories of the people present rank higher).
+            extra_payload={**_lineage.memory_stamp(now), "referents": [speaker, *hearers]},
+        )
+
+
+def _npc_signals(turn_context: TurnContext, agent_ids: list[str]) -> list[round_policy.NpcSignal]:
+    """What the round policy ranks each NPC by: distance, how much its state is moving, how long it has been
+    silent, and whether it is on a task. Reads live state: call under _pipeline_lock."""
+    signals = []
+    for agent_id in agent_ids:
+        delta = _harmonic_state.get_delta(agent_id)
+        buf = _accumulator._agent_buffers.get(agent_id)
+        signals.append(round_policy.NpcSignal(
+            agent_id=agent_id,
+            distance=_accumulator.distance_to_player(agent_id),
+            far_away=_accumulator.is_far_away(agent_id),
+            curvature=delta.curvature if delta else 0.0,
+            snap=delta.snap if delta else 0.0,
+            staleness=_fire_log.staleness(agent_id),
+            has_task=bool(buf and buf.active_task),
+        ))
+    return signals
+
+
+def _addressee_group_first(groups: list[DispatchGroup], addressee_id: str | None) -> list[DispatchGroup]:
+    """The groups in firing order: the one holding the addressee first, the rest in plan order (stable).
+
+    Nobody is skipped: the others fire right after the addressee. With nobody in particular addressed the
+    plan order stands.
+    """
+    if addressee_id is None:
+        return groups
+    return sorted(groups, key=lambda g: addressee_id not in g.agent_ids)
+
+
+def _has_output(resp: AgentResponse) -> bool:
+    """True when Falcon has something to deliver for this NPC: a line, a command, or a dial change."""
+    if resp.utterance or resp.utterance_key or resp.acts or resp.actions:
+        return True
+    deltas = resp.actor_value_deltas
+    return deltas is not None and any(v is not None for v in deltas.model_dump().values())
+
+
+async def _send_frame(emit: FrameSink | None, frame: TurnResponse) -> FrameSink | None:
+    """Hand a frame to the sink. Returns the sink to keep using, or None once it has failed."""
+    if emit is None:
+        return None
+    try:
+        await emit(frame)
+        return emit
+    except Exception as exc:  # the link is gone: the round still has to finish its bookkeeping
+        logger.warning("Frame for tick %s could not be delivered (%s); the rest of the round is not sent",
+                       frame.tick_id, exc)
+        return None
+
+
+async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
+    """Phase 3: the NPCs fire one after another, the addressee first; each frame goes out as it is done.
+
+    _pipeline_lock is taken to build a prompt (after remembering what Falcon has settled since) and to apply
+    the result, and is free while the model generates.
+
+    The player speaking again aborts the round (_abort_active_round): the generation in flight is cancelled,
+    its result (if it completed in the same instant) and every NPC not yet fired are dropped, and nothing of
+    an aborted generation is recorded. The NPCs that did not fire keep what they had not been shown. A round
+    that sent no frame still sends the one empty `final` frame, so Falcon lets go of the held input.
+    """
+    global _active_round
+    ctx = rnd.turn_context
     all_responses: list[AgentResponse] = []
-    all_gen_results: list[GenerateResult | None] = []
-    all_certainty: dict[str, float] = {}
-    for (responses, gen_result), group in zip(group_results, groups):
-        all_responses.extend(responses)
-        all_gen_results.append(gen_result)
+    gen_results: list[GenerateResult | None] = []
+    sent = 0
+    sink = emit
+    last_index = len(rnd.groups) - 1
+    _active_round = rnd
+    try:
+        for index, group in enumerate(rnd.groups):
+            if rnd.aborted:
+                break
+            async with _pipeline_lock:
+                await _commit_lines(wait=False)  # what Falcon settled meanwhile belongs in this prompt
+                messages, allowed = _build_group_messages(
+                    group, ctx, ctx.active_npc_ids, rnd.emotional_deltas, rnd.memory_bundles,
+                    rnd.stable_prefix, rnd.addressee_id)
+            # The model call runs as its own task so an abort can cancel exactly it (and so close the
+            # connection to the model server) without cancelling this coroutine.
+            rnd.generating = asyncio.create_task(_generate_group(
+                group, messages, allowed, ctx, ctx.active_npc_ids, rnd.addressee_id, n_keep=rnd.n_keep))
+            try:
+                responses, result = await rnd.generating
+            except asyncio.CancelledError:
+                if not rnd.aborted:
+                    raise  # this round itself was cancelled (shutdown), not aborted by the player
+                break
+            finally:
+                rnd.generating = None
+            if rnd.aborted:
+                break  # it finished in the instant the player spoke: an aborted generation records nothing
 
-        # Extract per-agent certainty from token logprobs.
-        # The model's genuine uncertainty about each NPC feeds back into
-        # the harmonic buffer (residual axis modulation) and scales the
-        # LLM harmonics blend (uncertain → defer to mechanical pipeline).
-        if gen_result is not None:
-            group_certainty = compute_certainty(
-                gen_result.token_logprobs, group.agent_ids,
+            async with _pipeline_lock:
+                await _apply_group(rnd, group, responses, result)
+                if result is not None:
+                    rnd.fired.update(group.agent_ids)
+                    for agent_id in group.agent_ids:
+                        _fire_log.mark(agent_id)
+            all_responses.extend(responses)
+            gen_results.append(result)
+
+            # Deliver now, so the next NPC's generation does not delay this one. A group with nothing to
+            # deliver sends no frame: an empty frame after real ones is against Falcon's contract.
+            if sink is not None and any(_has_output(r) for r in responses):
+                sink = await _send_frame(sink, TurnResponse(
+                    tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=responses,
+                    processing_time_ms=int((time.monotonic() - rnd.start) * 1000),
+                    model_used=_model_used([result]), llm_timings=_aggregate_timings([result]),
+                    final=index == last_index))
+                sent += 1
+                logger.info("Tick %s: sent frame %d/%d (%s)", rnd.tick_id, index + 1, len(rnd.groups),
+                            group.label)
+    finally:
+        if _active_round is rnd:
+            _active_round = None
+
+    if emit is not None and sent == 0:
+        # Nobody had anything to deliver (or the round was aborted first): say so once, which also lets
+        # Falcon release the held input.
+        await _send_frame(sink, TurnResponse(
+            tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=[],
+            processing_time_ms=int((time.monotonic() - rnd.start) * 1000),
+            model_used=_model_used(gen_results), final=True))
+
+    async with _pipeline_lock:
+        return _finish_round(rnd, all_responses, gen_results)
+
+
+def _model_used(results: list[GenerateResult | None]) -> str:
+    """"error" when every call that was made failed; "none" when no call was made (an aborted round)."""
+    if not results:
+        return "none"
+    return "error" if all(r is None for r in results) else "llama.cpp"
+
+
+async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentResponse],
+                       gen_result: GenerateResult | None) -> None:
+    """What one NPC's (or one batch's) result changes. Runs under _pipeline_lock, right after the generation."""
+    ctx = rnd.turn_context
+
+    # Per-agent certainty from the token logprobs: the model's genuine uncertainty about each NPC feeds
+    # back into the harmonic buffer (residual axis modulation) and scales the LLM harmonics blend
+    # (uncertain -> defer to the mechanical pipeline).
+    group_certainty: dict[str, float] = {}
+    if gen_result is not None:
+        group_certainty = compute_certainty(gen_result.token_logprobs, group.agent_ids)
+        for agent_id, cert in group_certainty.items():
+            _harmonic_state.set_certainty(agent_id, cert)
+            _event_log.log_certainty(agent_id, cert)
+        if any(c < 0.9 for c in group_certainty.values()):
+            logger.info(
+                "Uncertainty feedback for group %s: %s",
+                group.label, {k: round(v, 3) for k, v in group_certainty.items()},
             )
-            all_certainty.update(group_certainty)
-            for agent_id, cert in group_certainty.items():
-                _harmonic_state.set_certainty(agent_id, cert)
-                _event_log.log_certainty(agent_id, cert)
-            if any(c < 0.9 for c in group_certainty.values()):
-                logger.info(
-                    "Uncertainty feedback for group %s: %s",
-                    group.label,
-                    {k: round(v, 3) for k, v in group_certainty.items()},
-                )
-
-    # Falcon turns this list into one wire string in this order, and the game plays it in order:
-    # the NPC the player spoke to goes first, the others keep their roster order.
-    all_responses = _addressee_first(all_responses, turn_addressee)
 
     # What the NPCs said. When Falcon is reporting (link up and the floor announced) a line is only INTENDED
-    # here: it is registered, and remembered later as far as Falcon says it was spoken (see _commit_lines). When
-    # nothing reports playback there is no one to settle it, and it is remembered now, as it always was, with
-    # its Qdrant key for keys-over-wire.
-    turn_id = uuid4()  # Falcon names each line by (turn_id, agent_id) in its settlement
+    # here: it is registered, and remembered later as far as Falcon says it was spoken (see _commit_lines).
+    # When nothing reports playback there is no one to settle it, and it is remembered now, as it always
+    # was, with its Qdrant key for keys-over-wire.
     deferred = _speech_floor.link_up and _speech_floor.known
 
-    # One game-clock reading stamps every response written this turn.
+    # One game-clock reading stamps every response written for this group.
     response_ts = _game_clock.now()
-    for resp in all_responses:
+    for resp in responses:
         if resp.utterance:
             if deferred:
                 _own_lines.register(
-                    turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
-                    listeners=tuple(turn_context.active_npc_ids),
+                    rnd.turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
+                    listeners=tuple(ctx.active_npc_ids),
                     felt=_felt_vector(_harmonic_state, resp.agent_id))
             else:
                 _accumulator.record_agent_output(
@@ -1364,7 +1684,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
                     resp.utterance_key = key
 
         _scheduler.record_action(resp.agent_id)
-        # Extract SetCurrentTask (from acts, or legacy actions) → persist as active_task
+        # Extract SetCurrentTask (from acts, or legacy actions) -> persist as active_task
         for command, target in _effector_calls(resp):
             if command == "SetCurrentTask":
                 buf = _accumulator._agent_buffers.get(resp.agent_id)
@@ -1381,10 +1701,10 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # symbolic identity fact), closing the acquaintance loop for both parties.
     # (A deferred line does this when it is committed, as far as it was spoken.)
     if not deferred:
-        await _propagate_disclosures(all_responses, turn_context.active_npc_ids)
+        await _propagate_disclosures(responses, ctx.active_npc_ids)
 
     # Emotional adoption: agent's own words shift its state (bidirectional pipeline)
-    outbound_deltas = emotional_delta.process_outbound(all_responses, _harmonic_state)
+    outbound_deltas = emotional_delta.process_outbound(responses, _harmonic_state)
 
     # Two-pass emotional evaluation — Pass 2: LLM contextual correction.
     # The mechanical pipeline (Pass 1) captured the text projection — how
@@ -1392,7 +1712,7 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     # contextual reaction — how those words FELT given identity, history,
     # and current state. This closes the prisoner/guard gap.
     # The LLM-evaluated vector is blended into the buffer (not replacing it).
-    _apply_llm_harmonics(all_responses, certainty_map=all_certainty)
+    _apply_llm_harmonics(responses, certainty_map=group_certainty)
 
     # Arc compression: check snap threshold for each agent after emotional adoption.
     # If snap exceeds threshold, generate a MOD-tier arc summary from recent RAW points.
@@ -1410,23 +1730,37 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
             except Exception as exc:
                 logger.warning("Arc compression failed for %s (non-fatal): %s", agent_id, exc)
 
+    # Event log: record the behavioral output applied this turn.
+    for resp in responses:
+        _event_log.log_action(
+            resp.agent_id, resp.actor_value_deltas, resp.actions,
+            tick_id=str(rnd.tick_id),
+        )
+
+
+def _finish_round(rnd: _Round, all_responses: list[AgentResponse],
+                  gen_results: list[GenerateResult | None]) -> TurnResponse:
+    """The end of a round, under _pipeline_lock: slide the memory windows, checkpoint, and sum it up.
+
+    The windows slide here and not after each NPC: sliding re-compresses the shared history, which is part
+    of the stable prompt layer, and that layer must stay byte-identical across the round for prefix reuse.
+    """
+    ctx = rnd.turn_context
+
+    # What each NPC has and has not been shown: the ones that did not fire keep their events for next time.
+    _accumulator.settle_carry(ctx, rnd.fired)
+
     # Slide memory windows — compress overflow after new entries recorded
-    for agent_id in turn_context.active_npc_ids:
+    for agent_id in ctx.active_npc_ids:
         buf = _accumulator._agent_buffers.get(agent_id)
         if buf:
             slide_window(buf.memory)
     # Slide the group timeline through the same compression pipeline
     slide_window(_accumulator._group_memory)
 
-    # Event log: record the behavioral output applied this turn, then a
-    # post-turn HarmonicState checkpoint — the exact-reconstruction anchor for
-    # replay (and the compaction handle). Cadence via EVENT_LOG_CHECKPOINT_EVERY.
+    # Post-turn HarmonicState checkpoint — the exact-reconstruction anchor for replay (and the compaction
+    # handle). Cadence via EVENT_LOG_CHECKPOINT_EVERY.
     global _turn_counter
-    for resp in all_responses:
-        _event_log.log_action(
-            resp.agent_id, resp.actor_value_deltas, resp.actions,
-            tick_id=str(tick_id),
-        )
     _turn_counter += 1
     every = settings.event_log.checkpoint_every_ticks
     if every > 0 and _turn_counter % every == 0:
@@ -1436,10 +1770,10 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
         ckpt_now = time.monotonic()
         _harmonic_state.cool_all(ckpt_now)
         _event_log.log_checkpoint(
-            _harmonic_state.snapshot(), now=ckpt_now, tick_id=str(tick_id))
+            _harmonic_state.snapshot(), now=ckpt_now, tick_id=str(rnd.tick_id))
 
-    elapsed_ms = int((time.monotonic() - start_ms) * 1000)
-    timings = _aggregate_timings(all_gen_results)
+    elapsed_ms = int((time.monotonic() - rnd.start) * 1000)
+    timings = _aggregate_timings(gen_results)
 
     # Advance the dopamine experience counter for all active goals.
     # Experience units = total tokens this tick; density = tokens/minute for this tick.
@@ -1451,20 +1785,19 @@ async def _ingest_inner(package: TickPackage) -> TurnResponse | AckResponse:
     logger.info(
         "Tick %s: turn complete in %dms, %d responses across %d groups "
         "(prompt: %d tok/%.0fms, gen: %d tok/%.0fms, cached: %d tok)",
-        tick_id, elapsed_ms, len(all_responses), len(groups),
+        rnd.tick_id, elapsed_ms, len(all_responses), len(rnd.groups),
         timings.prompt_tokens, timings.prompt_ms,
         timings.generated_tokens, timings.generation_ms,
         timings.cache_tokens,
     )
 
-    model_used = "error" if all(r is None for r in all_gen_results) else "llama.cpp"
-
+    # The addressee first, as the groups already fired (the others keep their order).
     return TurnResponse(
-        tick_id=tick_id,
-        turn_id=turn_id,
-        responses=all_responses,
+        tick_id=rnd.tick_id,
+        turn_id=rnd.turn_id,
+        responses=_addressee_first(all_responses, rnd.addressee_id),
         processing_time_ms=elapsed_ms,
-        model_used=model_used,
+        model_used=_model_used(gen_results),
         llm_timings=timings,
     )
 
@@ -1563,23 +1896,26 @@ async def ws_channel(websocket: WebSocket) -> None:
     # The speech floor is unknown until Falcon announces it (it does so once after every connect).
     _speech_floor.connected()
 
+    async def _send_turn_frame(frame: TurnResponse) -> None:
+        await websocket.send_text(json.dumps({
+            "type": "turn_response",
+            "data": frame.model_dump(mode="json"),
+        }))
+        logger.info("WS: sent turn_response (%d agents, final=%s)", len(frame.responses), frame.final)
+
     async def _process_and_respond(pkg: TickPackage) -> None:
-        """Process a tick in the background; send result when ready.
+        """Process a tick in the background; send each result as soon as it is ready.
 
         Runs as a fire-and-forget task so the WebSocket receive loop
         stays responsive to pings during long LLM generation.
+        A player's turn sends one `turn_response` frame per NPC while it is still working (see
+        ingest_tick); a data-only tick just gets its ack.
         If Falcon disconnects while a task is in flight, the send
         raises RuntimeError — silently dropped since the client is gone.
         """
         try:
-            result = await ingest(pkg)
-            if isinstance(result, TurnResponse):
-                await websocket.send_text(json.dumps({
-                    "type": "turn_response",
-                    "data": result.model_dump(mode="json"),
-                }))
-                logger.info("WS: sent turn_response (%d agents)", len(result.responses))
-            else:
+            result = await ingest_tick(pkg, emit=_send_turn_frame)
+            if isinstance(result, AckResponse):
                 await websocket.send_text(json.dumps({
                     "type": "ack",
                     "data": result.model_dump(mode="json"),

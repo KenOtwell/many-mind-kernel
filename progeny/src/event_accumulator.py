@@ -116,11 +116,21 @@ class TieredMemory:
     keywords: list[str] = field(default_factory=list)      # max 10
 
 
+# Events an NPC has not been shown yet are carried from round to round, but never more than this many.
+CARRY_MAX = 20
+
+
 @dataclass
 class AgentBuffer:
-    """Per-agent event buffer across turns."""
+    """Per-agent event buffer across turns.
+
+    `events` are the ones that arrived since the last flush (each is processed once: emotions, memory writes).
+    `carry` are older ones this NPC has not been shown in a prompt yet because it did not fire in the round
+    that flushed them (a round fires only a few NPCs). They only feed the prompt's recent events.
+    """
     agent_id: str
     events: list[TypedEvent] = field(default_factory=list)
+    carry: list[TypedEvent] = field(default_factory=list)
     memory: TieredMemory = field(default_factory=TieredMemory)
     active_task: str = ""
     earshot_bits: int = 0  # Bitvector: which other agents are within hearing range
@@ -140,6 +150,10 @@ class AgentBuffer:
 
     def clear(self) -> None:
         self.events.clear()
+
+    def unread(self) -> list[TypedEvent]:
+        """What this NPC has not been shown yet, oldest first: the carried events, then the fresh ones."""
+        return self.carry + self.events
 
 
 @dataclass
@@ -449,6 +463,28 @@ class EventAccumulator:
         return frozenset(name for name, far in self._earshot_beings.items()
                          if not far and name not in self._dead)
 
+    def hearers_of_player(self, turn_context: TurnContext) -> list[str]:
+        """The NPCs who heard the player's line: only those in hearing range, in the active order.
+
+        Everything the game says about hearing is used: the NPC the player faced (`listener`) and the
+        `companions` of the player's own `_speech` (the DLL's list of who was near), plus everyone the latest
+        `infonpc` lists in range and not far away. The dead are not active and never hear. With neither source
+        (a typed line, or no `infonpc` yet) everyone present is taken to have heard, as before.
+        """
+        active = turn_context.active_npc_ids
+        heard: set[str] = set()
+        ctx = turn_context.addressing_context
+        if ctx is not None and ctx.get("speaker", "") not in active:  # the player's own speech, not an NPC's line
+            for name in [ctx.get("listener", ""), *ctx.get("companions", [])]:
+                if name in active:
+                    heard.add(name)
+        earshot = self.earshot_ids()
+        if earshot is not None:
+            heard |= {name for name in active if name in earshot}
+        elif not heard:
+            heard = set(active)
+        return [name for name in active if name in heard]
+
     def _addressing_context(self) -> dict | None:
         """The _speech context to resolve this turn's addressee from, or None.
 
@@ -478,6 +514,7 @@ class EventAccumulator:
         for agent_id, buf in self._agent_buffers.items():
             snap = AgentBuffer(agent_id=agent_id)
             snap.events = list(buf.events)
+            snap.carry = list(buf.carry)
             snap.dialogue_history = buf.dialogue_history  # Shared ref is OK — persists
             snapshot_buffers[agent_id] = snap
 
@@ -504,6 +541,44 @@ class EventAccumulator:
         self._session_events.clear()
         self._pending_player_input = None
         return context
+
+    def refresh_carry(self, turn_context: TurnContext) -> None:
+        """Bring a turn's snapshot up to date with the live carry.
+
+        The snapshot is taken the moment the player speaks, but the round before it may still be finishing and
+        settling its own carry. Call this when the round starts (under the pipeline lock).
+        """
+        for agent_id, snap in turn_context.agent_buffers.items():
+            live = self._agent_buffers.get(agent_id)
+            snap.carry = list(live.carry) if live is not None else []
+
+    def settle_carry(self, turn_context: TurnContext, fired: set[str]) -> None:
+        """After a round (finished or aborted): what each NPC has and has not been shown.
+
+        An NPC that fired has seen its carried and fresh events. One that did not keeps them, so its next turn
+        still sees what happened while it waited (capped at CARRY_MAX, newest kept). Events that arrived after
+        the snapshot are in the live `events` and are not touched.
+        """
+        for agent_id, snap in turn_context.agent_buffers.items():
+            live = self._agent_buffers.get(agent_id)
+            if live is None:
+                continue
+            live.carry = [] if agent_id in fired else (snap.carry + snap.events)[-CARRY_MAX:]
+
+    def distance_to_player(self, name: str) -> Optional[float]:
+        """Game units from the player to this NPC per the latest scene poll, or None (no poll, or not in it)."""
+        if self.scene is None:
+            return None
+        for npc in self.scene.npcs:
+            if npc.name == name:
+                return npc.distance
+        return None
+
+    def is_far_away(self, name: str) -> Optional[bool]:
+        """The game's "(far away)" flag for this NPC in the latest `infonpc` list, or None if it was not listed."""
+        if self._earshot_beings is None:
+            return None
+        return self._earshot_beings.get(name)
 
     def record_agent_output(
         self,
@@ -572,8 +647,14 @@ class EventAccumulator:
         self,
         text: str,
         harmonic_state: "HarmonicState | None" = None,
+        hearers: "list[str] | None" = None,
+        addressing_context: "dict | None" = None,
     ) -> None:
         """Record player input into dialogue history for NPCs in earshot.
+
+        `hearers` (from hearers_of_player) is the set that heard it this turn; the NPC the game says the player
+        faced (`addressing_context['listener']`) gets the plain line and the other hearers see it as overheard.
+        Without it the old rule applies: the long-lived `_speech_earshot`, or everyone present for typed input.
 
         Each NPC that heard the player gets a private entry with felt_at_receiving
         — how it landed for THEM specifically (the other-perspective). NPCs outside
@@ -584,6 +665,28 @@ class EventAccumulator:
         in private Layer 2, not the shared objective record. Keeping group_memory
         as NPC-speech-only makes shared_recent grow more slowly and more cacheable.
         """
+
+        if hearers is not None:
+            # The hearing set for THIS turn (hearers_of_player), not the long-lived `_speech_earshot`.
+            # An NPC's canned line (its `speaker` is an active NPC) is not the player's own speech.
+            player_ctx = (addressing_context if addressing_context is not None
+                          and addressing_context.get("speaker", "") not in self._active_npc_ids else None)
+            faced = (player_ctx or {}).get("listener", "")
+            addressee = faced if faced in hearers else ""
+            for name in hearers:
+                if self._is_non_agent(name):
+                    continue
+                if player_ctx is not None and name != addressee:
+                    content = f"Player [to {addressee or 'someone'}]: {text}"  # overheard
+                else:
+                    content = text
+                entry = {"role": "user", "content": content}
+                if harmonic_state is not None:
+                    felt = _felt_vector(harmonic_state, name)
+                    if felt:
+                        entry["felt_at_receiving"] = felt
+                self._get_or_create_buffer(name).dialogue_history.append(entry)
+            return
 
         # Per-NPC dialogue history — earshot-filtered (experience layer).
         # Each entry carries felt_at_receiving: how the player's words landed

@@ -595,7 +595,7 @@ class TestGoodnightTrigger:
             TypedEvent(event_type="goodnight", local_ts="t", game_ts=1.0, raw_data="goodnight"),
         ])
         try:
-            result = await routes._ingest_inner(pkg)
+            result = await routes.ingest_tick(pkg)
             assert isinstance(result, AckResponse)
             points = await scroll_filtered(COLLECTION_NPC_MEMORIES, _recon_filter(agent))
             assert len(points) == 1

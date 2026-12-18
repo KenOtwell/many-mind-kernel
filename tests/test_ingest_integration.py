@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from mindcore.harmonic_buffer import HarmonicState
 from progeny.api.server import app
 from progeny.api import routes
 from progeny.src.event_accumulator import EventAccumulator
@@ -28,6 +29,9 @@ def _fresh_state():
     routes._scheduler = AgentScheduler()
     routes._reminding_queue = {}
     routes._game_clock = GameClock()
+    # The emotional state is process-wide. The round policy ranks NPCs partly by how much their state is moving,
+    # so an NPC left with history by an earlier test would outrank a fresh one and change the order here.
+    routes._harmonic_state = HarmonicState()
     routes._lineage.reset()  # keep the writer's shared Lineage instance
     yield
 

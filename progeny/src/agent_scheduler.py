@@ -99,6 +99,7 @@ class AgentScheduler:
         active_npc_ids: list[str],
         npc_info: list[NpcScheduleInfo] | None = None,
         player_position: list[float] | None = None,
+        apply_cadence: bool = True,
     ) -> list[ScheduledAgent]:
         """Produce an ordered roster for this turn.
 
@@ -112,6 +113,10 @@ class AgentScheduler:
                 If None, falls back to all-Tier-0 (Phase 1 compat).
             player_position: Player's [x, y, z]. If None, all distances
                 are treated as unknown (Tier 0 fallback).
+            apply_cadence: False returns EVERY active NPC with its tier (sorted by tier), with no cadence
+                filter and no per-prompt cap. The player's round uses this: who fires and how many is
+                decided by progeny/src/round_policy.py, one policy for everyone (Ken, 2026-12-18), and the
+                tier only sets how detailed an NPC's prompt block is.
         """
         self._turn_counter += 1
         cfg = settings.scheduler
@@ -140,6 +145,10 @@ class AgentScheduler:
                 tier=tier,
                 ticks_since_last_action=self._ticks_since_action.get(agent_id, 0),
             ))
+
+        if not apply_cadence:
+            all_tiered.sort(key=lambda a: a.tier)
+            return all_tiered
 
         # Harmonic cadence filter: only include agents whose tier cadence
         # aligns with the current turn counter.
