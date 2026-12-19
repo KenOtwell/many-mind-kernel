@@ -193,6 +193,9 @@ class TurnContext:
     # Who the player is (EventAccumulator.player_frame()): {"name": ..., "sex": ...}, "name" only once the game has reported
     # it. Shown in the stable scene layer; empty for callers that never set it.
     player: dict[str, str] = field(default_factory=dict)
+    # Where the player is (EventAccumulator.current_location): the fallback for a turn whose own tick carried no `location`
+    # event. Empty for callers that never set it.
+    location: str = ""
 
 
 class EventAccumulator:
@@ -634,6 +637,7 @@ class EventAccumulator:
             addressing_context=addressing_context,
             situation=self.situation(),
             player=self.player_frame(),
+            location=self.current_location,
         )
         # Clear tick-level buffers; agent buffers persist structure but clear events
         for buf in self._agent_buffers.values():

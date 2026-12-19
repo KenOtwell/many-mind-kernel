@@ -128,7 +128,7 @@ off. Its unsaid field is what it had still to say; nobody else can see it. Pick 
 it, or let it go, as that agent would.
 
 SPEAKING ROLES:
-  Each agent has a speaking_role: "addressee", "bystander", or "group_addressed".
+  Each agent has a speaking_role: "addressee", "bystander", "group_addressed" or "idle".
   - addressee: The player is talking to you. Respond fully with utterance, \
 actor_value_deltas, actions, and all other fields appropriate to your tier. Say as much as \
 the moment calls for.
@@ -144,6 +144,12 @@ perspective — don't echo what another NPC would likely say. Contribute your \
 unique viewpoint, knowledge, or reaction. Only the first sentence is kept: the player \
 will address one of you by name to hear more. If you have nothing distinct to add, \
 leave utterance out or just set actor_value_deltas.
+  - idle: Nobody has spoken: there is no player_input. Your wake list, if any, is what has \
+just happened. Silence is the default: say nothing unless the moment genuinely moves you to \
+speak, and then ONE short sentence, as you would say it to whoever is near; otherwise leave \
+utterance out. Dials and actions are open as always, and leaving them alone is fine. Do not \
+narrate, and do not announce what you are about to do. Leave out updated_harmonics if your \
+inner state is unchanged, and new_memories if nothing is worth remembering.
 
 RESPONSE FORMAT: Return one JSON object {{"responses": [...]}} with exactly one entry per \
 element of agents[], in order, each identified by that element's agent_id. present_npcs \
@@ -347,8 +353,13 @@ def build_prompt(
     affordances: dict[str, dict[str, Any]] | None = None,
     unseen_events: dict[str, list[str]] | None = None,
     wakes: dict[str, list[dict[str, Any]]] | None = None,
+    idle: bool = False,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    idle=True builds a turn nobody spoke in (an NPC prompted by a wake): no `player_input`, speaking_role "idle" for
+    every agent. Measured 2026-12-19 (Living Doc): it speaks in about a third of replies where the empty-input prompt
+    spoke in about 70%. The caller cuts an idle speaker to one sentence, as it does a bystander.
 
     wakes maps agent_id -> the reasons it has pending (progeny/src/wakes.py), as [{"what", "seconds_ago"}], oldest
     first. They go in that agent's block as `wake` (Tiers 0 to 2; a Tier 3 stub shows no events and no wakes).
@@ -387,7 +398,7 @@ def build_prompt(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
-            unseen_events=unseen_events, wakes=wakes,
+            unseen_events=unseen_events, wakes=wakes, idle=idle,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
         return [
@@ -400,7 +411,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
-        affordances=affordances, unseen_events=unseen_events, wakes=wakes,
+        affordances=affordances, unseen_events=unseen_events, wakes=wakes, idle=idle,
     )
 
     if stable_prefix:
@@ -461,8 +472,11 @@ def _build_data_payload(
     affordances: dict[str, dict[str, Any]] | None = None,
     unseen_events: dict[str, list[str]] | None = None,
     wakes: dict[str, list[dict[str, Any]]] | None = None,
+    idle: bool = False,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
+
+    idle=True is a turn nobody spoke in (a wake): no `player_input` key, and every agent's speaking_role is "idle".
 
     When skip_stable=True, Layer 1a (stable history) is omitted from the
     returned dict because it has already been serialized as the shared prefix
@@ -473,7 +487,7 @@ def _build_data_payload(
     present_ids = all_active_npc_ids if all_active_npc_ids is not None else roster_ids
 
     urg = _urgency(emotional_deltas)
-    if addressee_id is ADDRESSEE_UNRESOLVED:
+    if addressee_id is ADDRESSEE_UNRESOLVED and not idle:
         addressee_id = _resolve_addressee(ctx.player_input, roster, speech_earshot)
 
     # --- Layer 1: Group context ---
@@ -501,7 +515,9 @@ def _build_data_payload(
         )
         # Speaking role: addressee responds fully, bystanders stay quiet,
         # group_addressed means everyone can speak but should differentiate.
-        if addressee_id is None:
+        if idle:
+            agent_block["speaking_role"] = "idle"
+        elif addressee_id is None:
             agent_block["speaking_role"] = "group_addressed"
         elif scheduled.agent_id == addressee_id:
             agent_block["speaking_role"] = "addressee"
@@ -512,11 +528,12 @@ def _build_data_payload(
     payload: dict[str, Any] = {
         "group_context": group_context,
         "agents": agents,
-        "player_input": {
+    }
+    if not idle:
+        payload["player_input"] = {
             "type": "inputtext",
             "text": ctx.player_input,
-        },
-    }
+        }
 
     return payload
 
@@ -902,8 +919,11 @@ def _build_harmonic_data(
 # ---------------------------------------------------------------------------
 
 def _get_location(ctx: TurnContext) -> str:
-    """Extract current location from world events or default."""
+    """Where the scene is: this turn's newest `location` event, else the location the accumulator already holds, else "Unknown".
+
+    A turn whose tick carried no location event (most of them) used to say "Unknown" although the accumulator knew.
+    """
     for event in reversed(ctx.world_events):
         if event.event_type == "location":
             return event.raw_data
-    return "Unknown"
+    return ctx.location or "Unknown"
