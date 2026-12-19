@@ -12,6 +12,7 @@ Progeny decides when to respond based on accumulated state.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -43,6 +44,18 @@ _NON_AGENT_IDS: frozenset[str] = frozenset({"Player", ""})
 #   mmk_scene   the scene poll. Falcon puts it in TickPackage.scene and does not send it as an event; this
 #               is the guard if one ever arrives as an event.
 _DATA_ONLY_TYPES: frozenset[str] = frozenset({"playerinfo", "mmk_scene"})
+
+
+# What the NPCs are told about the player's sex when the game has not reported one. The game's `playerinfo` event has only
+# been seen carrying level, name and race (2026-06-09 session), so today this is what every prompt says. Override with
+# MMK_PLAYER_SEX (male or female).
+DEFAULT_PLAYER_SEX = "male"
+_SEX_WORDS = {"male": "male", "m": "male", "female": "female", "f": "female"}
+
+
+def normalize_sex(value: object) -> Optional[str]:
+    """"male" or "female" for a sex or gender value the game or the operator gave, else None."""
+    return _SEX_WORDS.get(str(value or "").strip().lower())
 
 
 def _is_placeholder_name(name: object) -> bool:
@@ -177,6 +190,9 @@ class TurnContext:
     # Who is fighting and what is hostile right now (EventAccumulator.situation()): {"in_combat": [names],
     # "hostile": [names]}, a key present only when it has someone. Shown to every NPC in the shared scene.
     situation: dict[str, list[str]] = field(default_factory=dict)
+    # Who the player is (EventAccumulator.player_frame()): {"name": ..., "sex": ...}, "name" only once the game has reported
+    # it. Shown in the stable scene layer; empty for callers that never set it.
+    player: dict[str, str] = field(default_factory=dict)
 
 
 class EventAccumulator:
@@ -215,6 +231,9 @@ class EventAccumulator:
         # The player's own name, as Falcon reports it per tick (TickPackage.player_name). It is never an
         # agent: no buffer, no addressee, no companion. None until Falcon sends it.
         self.player_name: Optional[str] = None
+        # The player's sex as the game's `playerinfo` reported it ("male" or "female"); None when it never has (see
+        # DEFAULT_PLAYER_SEX). Like the name, it survives init and wipe: it arrives just before `init`.
+        self.player_sex: Optional[str] = None
         # The latest in-game scene poll Falcon stamped on a tick (positions, headings, weapon-drawn,
         # combat and scene flags, crosshair target), with `age_ms` as of that tick. DATA, never prompt
         # text: it arrives as TickPackage.scene, not as an event. None when the poller is not running
@@ -295,9 +314,11 @@ class EventAccumulator:
 
             if event.event_type in _DATA_ONLY_TYPES:
                 if event.event_type == "playerinfo":
-                    name = str((event.parsed_data or {}).get("name") or "").strip()
+                    info = event.parsed_data or {}
+                    name = str(info.get("name") or "").strip()
                     if name:  # the game's own report of the player's name
                         self.player_name = name
+                    self._read_player_sex(info)
                 continue
 
             # The game closes a conversation: forget the partner if it was one of the participants.
@@ -390,6 +411,28 @@ class EventAccumulator:
         if has_player_input and self._pending_player_input is not None:
             return self.flush_turn()
         return None
+
+    def _read_player_sex(self, info: dict) -> None:
+        """Take the player's sex from a parsed `playerinfo` if it carries one (Falcon keeps keys it does not know)."""
+        for key in ("sex", "gender"):
+            if key in info:
+                sex = normalize_sex(info[key])
+                if sex:
+                    self.player_sex = sex
+                else:
+                    logger.warning("playerinfo %s=%r is not male or female; ignored", key, info[key])
+                return
+
+    def player_frame(self) -> dict[str, str]:
+        """Who the player is, for the scene: the name Falcon reports (left out until it has) and the sex.
+
+        Sex is the game's if `playerinfo` carried one, else MMK_PLAYER_SEX, else DEFAULT_PLAYER_SEX.
+        """
+        frame: dict[str, str] = {}
+        if self.player_name:
+            frame["name"] = self.player_name
+        frame["sex"] = (self.player_sex or normalize_sex(os.environ.get("MMK_PLAYER_SEX")) or DEFAULT_PLAYER_SEX)
+        return frame
 
     def _read_infonpc(self, event: TypedEvent) -> None:
         """Apply one `infonpc` list: who is in earshot, who is dead, and who may stay a conversation partner.
@@ -590,6 +633,7 @@ class EventAccumulator:
             ),
             addressing_context=addressing_context,
             situation=self.situation(),
+            player=self.player_frame(),
         )
         # Clear tick-level buffers; agent buffers persist structure but clear events
         for buf in self._agent_buffers.values():

@@ -114,6 +114,8 @@ and updated_harmonics.base_vector uses this order. Tension = how volatile they a
     combat (only when it applies): in_combat lists who is fighting right now, hostile lists \
 hostile creatures or people in range ("Bear x2" = two of them). Everyone present can see it; \
 react to it as your agent would.
+    player: who the player is: name (once the game has reported it) and sex. "The player" in \
+these instructions and in the scene is this person.
   agents[]: private per-agent data — their inner state, memories, goals.
     Only YOU (as that agent's mind) see their full internal state.
     Other agents see only the group_display surface.
@@ -532,12 +534,15 @@ def _build_group_context_stable(
     """Layer 1a — stable prefix, identical for every NPC this tick and
     often identical to the previous tick.
 
-    Fields: location, shared_history (compressed tier), shared_anchors
+    Fields: location, player (who the player is: name and sex, which hold for the
+    whole session), shared_history (compressed tier), shared_anchors
     (keyword tier), shared_knowledge (FactPool shared facts), lore.
     Grows monotonically; never changes within a tick. Pre-serialized once
     and shared across all NPCs in the dispatch batch via build_shared_prefix().
     """
     group: dict[str, Any] = {"location": _get_location(ctx)}
+    if ctx.player:
+        group["player"] = dict(ctx.player)
 
     gm = ctx.group_memory
     if urgency < 0.5 and gm.compressed:
