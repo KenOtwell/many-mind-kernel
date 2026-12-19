@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Optional
@@ -222,6 +223,38 @@ def speech_wakes(events: Collection[Any], present: Collection[str],
     return out
 
 
+# Words that may come before a name said as a vocative ("Hey, Mikael, ...").
+_VOCATIVE_LEAD = r"(?:(?:hey|well|now|ah|oh|and|so|aye|come|look)[ ,]+)?"
+
+
+def addressed_npcs(utterance: str, talk_targets: Collection[str], speaker: str, candidates: Collection[str]) -> list[str]:
+    """The NPCs a line is aimed at BY NAME (Ken, 2026-12-19): the ones it is said to, not merely about.
+
+    An NPC is addressed when the speaker chose `Talk` with it as the target, or when its name (full, or its first name)
+    stands as a vocative: at the start ("Mikael, play us something") or at the very end ("Play something, Mikael.").
+    A name inside a sentence ("Lydia's sword is sharp") is not an address. The speaker is never its own listener.
+    """
+    text = (utterance or "").strip()
+    if not text:
+        return []
+    targets = {t.strip().lower() for t in talk_targets if t and t.strip()}
+    out: list[str] = []
+    for name in candidates:
+        if name == speaker or name in out:
+            continue
+        forms = {name, name.split()[0]} if name.split() else {name}
+        if any(form.lower() in targets for form in forms):
+            out.append(name)
+            continue
+        for form in forms:
+            f = re.escape(form)
+            if (re.match(rf"{_VOCATIVE_LEAD}{f}\b\s*[,!?:;\u2014-]", text, re.IGNORECASE)
+                    or re.search(rf",\s*{f}\s*[.!?]*\s*$", text, re.IGNORECASE)):
+                out.append(name)
+                break
+    return out
+
+
 class WakeBoard:
     """The reasons each NPC has pending, oldest first."""
 
@@ -263,6 +296,11 @@ class WakeBoard:
 
     def has(self, agent_id: str) -> bool:
         return bool(self._pending.get(agent_id))
+
+    def has_news(self, agent_id: str) -> bool:
+        """True when something pending would be SHOWN to the NPC. A silent reason (the player spoke) makes an NPC eligible
+        for a player's round but is no reason to start one of its own."""
+        return any(not w.silent and w.text for w in self._pending.get(agent_id, []))
 
     def pending(self, agent_id: str) -> list[Wake]:
         return list(self._pending.get(agent_id, []))

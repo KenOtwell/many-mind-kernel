@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dc_replace
 from typing import Any, Awaitable, Callable, Union
 from uuid import UUID, uuid4
 
@@ -35,7 +36,9 @@ from shared.schemas import (
 )
 from shared.constants import COLLECTION_NPC_MEMORIES, EMOTIONAL_DIM
 from mindcore import qdrant_wrapper
-from progeny.src.event_accumulator import EventAccumulator, TurnContext, _felt_vector, _inferior_speech_duplicates
+from progeny.src.event_accumulator import (
+    AgentBuffer, EventAccumulator, TurnContext, _felt_vector, _inferior_speech_duplicates,
+)
 from progeny.src.line_ledger import LineLedger
 from progeny.src.game_clock import GameClock
 from progeny.src.lineage import Lineage
@@ -61,6 +64,7 @@ from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
 from progeny.src import event_kinds
+from progeny.src import idle
 from progeny.src import round_policy
 from progeny.src import wakes
 from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
@@ -151,6 +155,22 @@ _wake_board = wakes.WakeBoard()
 IDENTITY_RETRY_SECONDS = 30.0
 _identity_retry_after: dict[str, float] = {}
 _wake_detector = wakes.WakeDetector(is_named=lambda name: _is_named(name))
+# Idle rounds (progeny/src/idle.py): where an NPC's own line goes when nobody spoke (the WebSocket sets it while Falcon is
+# connected: an `unsolicited` frame sink), the one worker that fires them, and how many times in a row idle NPCs have
+# handed a line to a named listener with no player line and no new event between.
+_idle_sink: Any = None
+_idle_task: "asyncio.Task | None" = None
+_idle_chain = 0
+# Player rounds waiting for _round_lock: an idle round does not start in front of one.
+_players_waiting = 0
+# (speaker, listener) -> when this server woke the listener with the speaker's own line. The game's later report of the same
+# line (`_speech` with a listener) is then not a second wake.
+_recent_directed: dict[tuple[str, str], float] = {}
+DIRECTED_DEDUPE_SECONDS = 90.0
+# The heartbeat clock (progeny/src/idle.py): when any NPC last spoke (monotonic; None until the first look, which starts the
+# clock) and when the last heartbeat turn was given. Both are None at the start of a session.
+_last_npc_speech: float | None = None
+_last_heartbeat: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -926,6 +946,8 @@ def _build_group_messages(
     memory_bundles: dict[str, MemoryBundle] | None = None,
     stable_prefix: str | None = None,
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
+    round_lines: list[dict[str, str]] | None = None,
+    idle: bool = False,
 ) -> tuple[list[dict[str, str]], dict[str, frozenset[str]], dict[str, Any]]:
     """The prompt for one dispatch group, the commands each of its NPCs may use, and what each NPC's prompt held:
     {"upto": narrative-ledger position, "wakes": ids of the pending wakes}. Reads live state: call it under
@@ -969,6 +991,8 @@ def _build_group_messages(
         affordances=npc_affordances or None,
         unseen_events=unseen_events,
         wakes=wake_items,
+        round_lines=round_lines,
+        idle=idle,
     )
     return messages, allowed, {"upto": shown_upto, "wakes": wake_ids}
 
@@ -981,10 +1005,12 @@ async def _generate_group(
     all_active_npc_ids: list[str],
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
     n_keep: int = 0,
+    idle: bool = False,
 ) -> tuple[list[AgentResponse], GenerateResult | None]:
     """LLM call and expansion for one dispatch group. Touches no pipeline state, so it runs without the lock.
 
     n_keep: tokens to pin in KV cache (system + Layer 1a). On an LLM error returns empty responses + None.
+    idle: an idle round: every NPC in it is cut to its first sentence (measured: the instruction alone is not obeyed).
     """
     try:
         result = await llm_client.generate(messages, n_keep=n_keep)
@@ -995,7 +1021,8 @@ async def _generate_group(
 
     agent_responses = response_expander.expand_response(
         result.content, group.agent_ids, allowed=allowed,
-        one_sentence=_one_sentence_ids(group, turn_context, addressee_id, all_active_npc_ids),
+        one_sentence=(frozenset(group.agent_ids) if idle
+                      else _one_sentence_ids(group, turn_context, addressee_id, all_active_npc_ids)),
     )
     return agent_responses, result
 
@@ -1140,14 +1167,25 @@ async def ingest_tick(package: TickPackage, emit: FrameSink | None = None) -> Tu
     done (`final=False` on all but the last group's), and one empty `final=True` frame closes a round in
     which nobody had anything to deliver. The return value is then only informational.
     """
+    global _players_waiting
     async with _pipeline_lock:
         accepted = await _accept_tick(package)
     if isinstance(accepted, AckResponse):
+        _kick_idle()  # a data tick may have posted news (a wake) for NPCs nobody has spoken to
         return accepted
-    # The player spoke: whatever the NPCs were still working on is no longer what the scene needs.
+    # The player spoke: whatever the NPCs were still working on (an idle round included) is no longer what the scene needs.
     _abort_active_round()
-    async with _round_lock:
-        return await _play_turn(accepted, package.tick_id, emit)
+    _players_waiting += 1  # an idle round does not start in front of a player's line
+    counted = True
+    try:
+        async with _round_lock:
+            _players_waiting -= 1
+            counted = False
+            return await _play_turn(accepted, package.tick_id, emit)
+    finally:
+        if counted:  # cancelled while waiting for its turn
+            _players_waiting -= 1
+        _kick_idle()  # whoever this round did not answer may still hold news
 
 
 async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
@@ -1173,6 +1211,7 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         _fire_log.reset()   # nobody has fired in the new session
         _wake_detector.reset()  # the next view of the scene is a baseline again
         _wake_board.reset()
+        _reset_heartbeat()
     await _post_wakes(package)
 
     # Sleep-time memory reconsolidation: a goodnight session event triggers an
@@ -1197,16 +1236,29 @@ async def _post_wakes(package: TickPackage) -> None:
     await _bootstrap_identities(sorted(view.registered))  # "named" needs the profile, and a data tick may be first
     duplicates = _inferior_speech_duplicates(package.events)
     events = [e for e in package.events if id(e) not in duplicates]
+    for e in events:  # the game's own dialogue is speech too: an NPC just spoke, so the room is not silent
+        if e.event_type == "_speech" and e.parsed_data and str(e.parsed_data.get("speaker") or "") in view.registered:
+            _note_npc_speech()
     for posting in _wake_detector.observe(view) + wakes.speech_wakes(events, view.registered, _accumulator._is_non_agent):
         _apply_posting(posting)
 
 
 def _apply_posting(posting: wakes.Posting) -> None:
+    global _idle_chain
     if posting.resolves:  # not a wake: only those still holding an earlier reason about the subject hear of it
         holders = _wake_board.resolve_all(posting.kind, posting.subject, posting.text, posting.resolves)
         if holders:
             logger.info("Wake resolved (%s %s) for %s", posting.kind, posting.subject, holders)
         return
+    if posting.kind == "spoken_to":
+        # The game reports a line when it is played. If this server already woke the listener with the same line (it
+        # was generated here and named the listener), that is the same news, not a second wake.
+        asked = _recent_directed.pop((posting.subject, posting.agent_id), None)
+        if asked is not None and time.monotonic() - asked < DIRECTED_DEDUPE_SECONDS:
+            logger.info("Wake skipped: %s was already told of %s's line", posting.agent_id, posting.subject)
+            return
+    else:
+        _idle_chain = 0  # something new happened in the world: NPCs may answer one another again
     _wake_board.post(posting.agent_id, posting.kind, posting.subject, posting.text, silent=posting.silent)
     logger.info("Wake: %s <- %s (%s): %s", posting.agent_id, posting.kind, posting.subject, posting.text)
 
@@ -1241,6 +1293,13 @@ class _Round:
     # agent -> the narrative ledger position its prompt was built at; its cursor moves there once the prompt is answered
     shown_upto: dict[str, int] = field(default_factory=dict)
     shown_wakes: dict[str, list[int]] = field(default_factory=dict)  # agent -> the pending wakes its prompt held
+    # Lines the NPCs fired earlier in this round have decided to say that Falcon has not settled yet ({"role", "content"}):
+    # the NPCs fired after them hear them (prompt_formatter `just_said`). Not memory: that waits for the settlement.
+    said: list[dict[str, str]] = field(default_factory=list)
+    # An idle round (no player line; progeny/src/idle.py): idle prompt framing, one sentence each, speech gated by who is
+    # listening, frames sent as `unsolicited`. `speech_allowed` is the floor's state when it began.
+    idle: bool = False
+    speech_allowed: bool = True
 
 
 def _abort_active_round() -> None:
@@ -1264,7 +1323,7 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
 
     Returns None when there is nobody to schedule.
     """
-    global _reminding_queue
+    global _reminding_queue, _idle_chain
     start = time.monotonic()
     logger.info("Tick %s: turn trigger — player: %s", tick_id, turn_context.player_input[:80])
 
@@ -1291,6 +1350,7 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     # the turn's input and its history already, so it is cleared when the NPC fires but never shown as news.
     for hearer in hearers:
         _wake_board.post(hearer, "player_spoke", _accumulator.player_name or "player", "", silent=True)
+    _idle_chain = 0  # the player spoke: NPCs may answer one another again
 
     # Record player input in dialogue history for the NPCs who heard it.
     # Pass harmonic_state so each NPC's felt_at_receiving is captured.
@@ -1680,13 +1740,14 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                 await _commit_lines(wait=False)  # what Falcon settled meanwhile belongs in this prompt
                 messages, allowed, shown = _build_group_messages(
                     group, ctx, ctx.active_npc_ids, rnd.emotional_deltas, rnd.memory_bundles,
-                    rnd.stable_prefix, rnd.addressee_id)
+                    rnd.stable_prefix, rnd.addressee_id, round_lines=list(rnd.said), idle=rnd.idle)
                 rnd.shown_upto.update(shown["upto"])
                 rnd.shown_wakes.update(shown["wakes"])
             # The model call runs as its own task so an abort can cancel exactly it (and so close the
             # connection to the model server) without cancelling this coroutine.
             rnd.generating = asyncio.create_task(_generate_group(
-                group, messages, allowed, ctx, ctx.active_npc_ids, rnd.addressee_id, n_keep=rnd.n_keep))
+                group, messages, allowed, ctx, ctx.active_npc_ids, rnd.addressee_id, n_keep=rnd.n_keep,
+                idle=rnd.idle))
             try:
                 responses, result = await rnd.generating
             except asyncio.CancelledError:
@@ -1699,6 +1760,8 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                 break  # it finished in the instant the player spoke: an aborted generation records nothing
 
             async with _pipeline_lock:
+                if rnd.idle:
+                    _gate_idle_speech(rnd, responses)
                 await _apply_group(rnd, group, responses, result)
                 if result is not None:
                     rnd.fired.update(group.agent_ids)
@@ -1728,9 +1791,9 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
         if _active_round is rnd:
             _active_round = None
 
-    if emit is not None and sent == 0:
+    if emit is not None and sent == 0 and not rnd.idle:
         # Nobody had anything to deliver (or the round was aborted first): say so once, which also lets
-        # Falcon release the held input.
+        # Falcon release the held input. (An idle round holds no input: it says nothing when it has nothing.)
         await _send_frame(sink, TurnResponse(
             tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=[],
             processing_time_ms=int((time.monotonic() - rnd.start) * 1000),
@@ -1745,6 +1808,242 @@ def _model_used(results: list[GenerateResult | None]) -> str:
     if not results:
         return "none"
     return "error" if all(r is None for r in results) else "llama.cpp"
+
+
+# ---------------------------------------------------------------------------
+# Idle rounds: news and nobody has spoken (progeny/src/idle.py)
+# ---------------------------------------------------------------------------
+
+def _npc_distance(a: str, b: str) -> float | None:
+    """Game units between two NPCs per the latest scene poll, or None (no poll, or one of them is not in it)."""
+    scene = _accumulator.scene
+    if scene is None:
+        return None
+    where = {n.name: (n.x, n.y, n.z) for n in scene.npcs}
+    if a not in where or b not in where:
+        return None
+    return math.dist(where[a], where[b])
+
+
+def _has_listener(agent_id: str, active: list[str]) -> bool:
+    """Is the player or another NPC in earshot of this NPC? (progeny/src/idle.py has the rule.)"""
+    return idle.has_listener(agent_id, active, _accumulator.is_far_away, _npc_distance)
+
+
+def _gate_idle_speech(rnd: _Round, responses: list[AgentResponse]) -> None:
+    """Drop the lines of an idle round nobody would hear or the floor does not allow. Runs under _pipeline_lock.
+
+    Only SPEECH is gated (Ken, 2026-12-19): an NPC with nobody listening, or one in a round that began while the floor
+    was not free, may still act and change its dials; what it would have said is dropped and logged. The floor is read
+    once, when the round began: after that the round's own lines hold it, and the NPCs of one round answer one another.
+    """
+    for resp in responses:
+        if not resp.utterance:
+            continue
+        if not rnd.speech_allowed:
+            why = "the speech floor was not free"
+        elif not _has_listener(resp.agent_id, rnd.turn_context.active_npc_ids):
+            why = "nobody is listening"
+        else:
+            continue
+        logger.info("Idle line by %s dropped (%s): %.60s", resp.agent_id, why, resp.utterance)
+        resp.utterance = None
+        resp.utterance_key = None
+
+
+def _wake_named_listeners(rnd: _Round, resp: AgentResponse) -> None:
+    """An NPC's line aimed at another NPC BY NAME wakes that NPC with the line itself (Ken, 2026-12-19).
+
+    The words are in the listener's own block as `wake` ("Hulda said to you: ..."), not only in the shared scene: with a
+    player's line in the prompt the shared scene is easy to overlook (measured), and a wake is what an NPC is built to
+    react to. If it fires later in this round it sees it; if not, it is eligible for the next idle round. In an idle round
+    this stops after idle.CHAIN_MAX hand-offs in a row with no player line and no new event between (the line is still
+    heard by whoever fires after it in the same round).
+    """
+    global _idle_chain
+    if not resp.utterance:
+        return
+    talk_targets = [target for command, target in _effector_calls(resp) if command == "Talk"]
+    listeners = wakes.addressed_npcs(resp.utterance, talk_targets, resp.agent_id, rnd.turn_context.active_npc_ids)
+    if not listeners:
+        return
+    if rnd.idle and idle.CHAIN_MAX > 0 and _idle_chain >= idle.CHAIN_MAX:
+        logger.info("Named-listener hand-off from %s to %s not made: %d idle hand-offs in a row",
+                    resp.agent_id, listeners, _idle_chain)
+        return
+    now = time.monotonic()
+    for key in [k for k, t in _recent_directed.items() if now - t > DIRECTED_DEDUPE_SECONDS]:
+        del _recent_directed[key]  # keep the table small
+    for listener in listeners:
+        text = event_kinds.clip(f'{resp.agent_id} said to you: "{resp.utterance}"')
+        _wake_board.post(listener, "spoken_to", resp.agent_id, text)
+        _recent_directed[(resp.agent_id, listener)] = now
+        logger.info("Wake: %s <- spoken_to (%s): %.80s", listener, resp.agent_id, text)
+    if rnd.idle:
+        _idle_chain += 1
+
+
+def _note_npc_speech() -> None:
+    """An NPC spoke (a line that was delivered, or one the game reported): the heartbeat's silence starts over."""
+    global _last_npc_speech
+    _last_npc_speech = time.monotonic()
+
+
+def _reset_heartbeat() -> None:
+    global _last_npc_speech, _last_heartbeat
+    _last_npc_speech = _last_heartbeat = None
+
+
+def _heartbeat_due() -> bool:
+    """True when nobody has spoken for idle.HEARTBEAT_SECONDS and no heartbeat was given in that time.
+
+    The first look starts the clock (it returns False once), so a session does not begin with one.
+    """
+    global _last_npc_speech
+    if idle.HEARTBEAT_SECONDS <= 0 or not _accumulator._active_npc_ids:
+        return False
+    now = time.monotonic()
+    if _last_npc_speech is None:
+        _last_npc_speech = now
+        return False
+    return now - max(_last_npc_speech, _last_heartbeat or 0.0) >= idle.HEARTBEAT_SECONDS
+
+
+def _is_answerer(agent_id: str) -> bool:
+    """Has another NPC addressed this one (a `spoken_to` wake it would be shown)? It is owed an answer turn."""
+    return any(w.kind == "spoken_to" and not w.silent and w.text for w in _wake_board.pending(agent_id))
+
+
+def _idle_candidates() -> list[str]:
+    """The NPCs an idle round could fire now: present, holding news they would be SHOWN, and not fired just now.
+
+    An NPC another NPC has spoken to is owed an answer (Ken, 2026-12-19): it does not wait out its cooldown.
+    """
+    out = []
+    for agent_id in _accumulator._active_npc_ids:
+        if not _wake_board.has_news(agent_id):
+            continue
+        since = _fire_log.since(agent_id)
+        if since is not None and since < idle.NPC_COOLDOWN_SECONDS and not _is_answerer(agent_id):
+            continue
+        out.append(agent_id)
+    return out
+
+
+def _kick_idle() -> None:
+    """Start the idle worker if there is somewhere to send its lines, something to react to and no worker running."""
+    global _idle_task
+    if not idle.ENABLED or _idle_sink is None:
+        return
+    if _idle_task is not None and not _idle_task.done():
+        return
+    if not _idle_candidates() and not _heartbeat_due():
+        return
+    _idle_task = asyncio.get_running_loop().create_task(_idle_worker())
+
+
+async def _idle_worker() -> None:
+    """Fire idle rounds while there is news: a pause first (one event's reasons arrive together), then a round, then a
+    cooldown. It ends when nobody is eligible; the next tick that finds someone starts it again."""
+    global _idle_task
+    try:
+        pause = idle.ANSWER_PAUSE_SECONDS if any(_is_answerer(a) for a in _idle_candidates()) else idle.PAUSE_SECONDS
+        while _idle_sink is not None:
+            await asyncio.sleep(pause)
+            async with _round_lock:
+                await _play_idle_round()
+            candidates = _idle_candidates()
+            if not candidates and not _heartbeat_due():
+                break
+            # An NPC that was spoken to answers after a beat, not after the whole cooldown: it is a conversation.
+            pause = idle.ANSWER_PAUSE_SECONDS if any(_is_answerer(a) for a in candidates) else idle.COOLDOWN_SECONDS
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Idle worker failed")
+    finally:
+        if _idle_task is asyncio.current_task():
+            _idle_task = None
+
+
+async def _play_idle_round() -> bool:
+    """One idle round, under _round_lock. True when it fired anyone."""
+    sink = _idle_sink
+    if sink is None or _players_waiting:
+        return False  # no link, or a player's line is next: its round answers the same NPCs
+    async with _pipeline_lock:
+        await _commit_lines(wait=False)
+        rnd = _prepare_idle_round()
+    if rnd is None:
+        return False
+    await _fire_round(rnd, sink)
+    return True
+
+
+def _idle_context() -> TurnContext:
+    """The scene as an idle round's prompts need it: no player line, no tick of its own. Call under _pipeline_lock."""
+    buffers: dict[str, AgentBuffer] = {}
+    for agent_id, buf in _accumulator._agent_buffers.items():
+        snap = AgentBuffer(agent_id=agent_id)
+        snap.memory = buf.memory          # shared: its history persists across rounds
+        snap.active_task = buf.active_task
+        buffers[agent_id] = snap          # events stay empty: what an NPC has not seen comes from the narrative ledger
+    return TurnContext(
+        player_input="", agent_buffers=buffers, active_npc_ids=list(_accumulator._active_npc_ids),
+        world_events=[], session_events=[], group_memory=_accumulator._group_memory,
+        situation=_accumulator.situation(), player=_accumulator.player_frame(),
+        location=_accumulator.current_location)
+
+
+def _prepare_idle_round() -> _Round | None:
+    """Choose who fires and build the round, or None when nobody should. Call under _pipeline_lock.
+
+    The same policy as a player's round picks among the NPCs holding news (no addressee): the best ROUND_SIZE by priority.
+    An NPC with a reason to speak is not a stub: a Tier 3 block shows no wakes, so it is raised to Tier 2.
+    """
+    global _last_heartbeat
+    candidates = _idle_candidates()
+    heartbeat = not candidates
+    if heartbeat and not _heartbeat_due():
+        return None
+    ctx = _idle_context()
+    roster = _scheduler.schedule(ctx.active_npc_ids, npc_info=_build_schedule_info(ctx), player_position=None,
+                                 apply_cadence=False)
+    if heartbeat:
+        # Nothing has happened and nobody has spoken for a while: one NPC, the best the policy ranks that is not just
+        # off a turn, is asked whether anything moves it. No news; silence is the default.
+        resting = []
+        for a in roster:
+            since = _fire_log.since(a.agent_id)
+            if since is None or since >= idle.NPC_COOLDOWN_SECONDS:
+                resting.append(a.agent_id)
+        by_id = {a.agent_id: a for a in roster if a.agent_id in resting}
+        chosen = round_policy.choose(_npc_signals(ctx, list(by_id)), None, size=1)
+        if not chosen:
+            return None
+        _last_heartbeat = time.monotonic()
+    else:
+        by_id = {a.agent_id: a for a in roster if a.agent_id in candidates}
+        # Those another NPC spoke to fire first, whatever the round size: they are owed an answer. The rest fill the
+        # places that are left, best first, as in a player's round.
+        owed = round_policy.choose(_npc_signals(ctx, [a for a in by_id if _is_answerer(a)]), None, size=0)
+        room = round_policy.ROUND_SIZE - len(owed)
+        others = [a for a in by_id if a not in owed]
+        rest = round_policy.choose(_npc_signals(ctx, others), None, size=room) if (room > 0 or round_policy.ROUND_SIZE <= 0) else []
+        chosen = owed + rest
+        if not chosen:
+            return None
+    fire_roster = [dc_replace(by_id[a], tier=min(by_id[a].tier, 2)) for a in chosen]
+    groups = _scheduler.plan_dispatch(fire_roster)
+    emotional_deltas = {a.agent_id: _harmonic_state.get_delta(a.agent_id) for a in fire_roster}
+    stable_prefix = prompt_formatter.build_shared_prefix(
+        ctx, ctx.active_npc_ids, _fact_pool, prompt_formatter._urgency(emotional_deltas))
+    logger.info("Idle round of %d (%s): %s", len(chosen),
+                "heartbeat: %.0f s of silence" % idle.HEARTBEAT_SECONDS if heartbeat else f"{len(candidates)} holding news", chosen)
+    return _Round(
+        tick_id=uuid4(), turn_context=ctx, groups=groups, emotional_deltas=emotional_deltas, memory_bundles={},
+        stable_prefix=stable_prefix, n_keep=(len(prompt_formatter.SYSTEM_PROMPT) + len(stable_prefix)) // 4,
+        addressee_id=None, start=time.monotonic(), idle=True, speech_allowed=_speech_floor.can_speak)
 
 
 async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentResponse],
@@ -1788,6 +2087,11 @@ async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentR
                 key = await _write_utterance_memory(resp.agent_id, resp.utterance, response_ts)
                 if key:
                     resp.utterance_key = key
+            # The NPCs fired after this one hear it now (Ken, 2026-12-19: a conversation, not serial monologues), whether or
+            # not Falcon has settled it: a deferred line is not in the shared timeline yet, and a crisis hides the timeline.
+            rnd.said.append({"role": resp.agent_id, "content": resp.utterance})
+            _note_npc_speech()
+            _wake_named_listeners(rnd, resp)
 
         _scheduler.record_action(resp.agent_id)
         # Extract SetCurrentTask (from acts, or legacy actions) -> persist as active_task
@@ -2006,6 +2310,17 @@ async def ws_channel(websocket: WebSocket) -> None:
         }))
         logger.info("WS: sent turn_response (%d agents, final=%s)", len(frame.responses), frame.final)
 
+    async def _send_unsolicited_frame(frame: TurnResponse) -> None:
+        """An idle round's line: nobody asked for it, so it releases no held input and needs no tick to answer."""
+        await websocket.send_text(json.dumps({
+            "type": "unsolicited",
+            "data": frame.model_dump(mode="json"),
+        }))
+        logger.info("WS: sent unsolicited (%d agents)", len(frame.responses))
+
+    global _idle_sink
+    _idle_sink = _send_unsolicited_frame  # idle rounds have somewhere to speak while the link is up
+
     async def _process_and_respond(pkg: TickPackage) -> None:
         """Process a tick in the background; send each result as soon as it is ready.
 
@@ -2067,6 +2382,13 @@ async def ws_channel(websocket: WebSocket) -> None:
     finally:
         # Whatever ends the link, the floor is no longer known to be current (the last report is kept).
         _speech_floor.disconnected()
+        # ...and there is nowhere to send an idle line: stop the worker, and any idle round with it. (Only if this link's
+        # sink is still the registered one: a newer connection has its own.)
+        if _idle_sink is _send_unsolicited_frame:
+            _idle_sink = None
+            if _idle_task is not None and not _idle_task.done():
+                _idle_task.cancel()
+            _abort_active_round()
 
 
 @router.get("/health")

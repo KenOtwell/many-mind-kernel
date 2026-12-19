@@ -141,6 +141,11 @@ class FireLog:
     def mark(self, agent_id: str) -> None:
         self._last[agent_id] = self._clock()
 
+    def since(self, agent_id: str) -> Optional[float]:
+        """Seconds since the NPC last fired, or None if it has not in this session."""
+        last = self._last.get(agent_id)
+        return None if last is None else max(0.0, self._clock() - last)
+
     def staleness(self, agent_id: str) -> float:
         """Silence in units of STALENESS_SECONDS; NEVER_FIRED_STALENESS for an NPC that has not fired."""
         last = self._last.get(agent_id)

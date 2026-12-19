@@ -116,6 +116,9 @@ hostile creatures or people in range ("Bear x2" = two of them). Everyone present
 react to it as your agent would.
     player: who the player is: name (once the game has reported it) and sex. "The player" in \
 these instructions and in the scene is this person.
+    shared_recent: the latest lines NPCs said, newest last. An entry marked just_said is being \
+said right now by an NPC who spoke a moment before you: you hear it as it is said, it may be cut \
+off, and you may answer it or let it pass, as your agent would.
   agents[]: private per-agent data — their inner state, memories, goals.
     Only YOU (as that agent's mind) see their full internal state.
     Other agents see only the group_display surface.
@@ -354,8 +357,14 @@ def build_prompt(
     unseen_events: dict[str, list[str]] | None = None,
     wakes: dict[str, list[dict[str, Any]]] | None = None,
     idle: bool = False,
+    round_lines: list[dict[str, str]] | None = None,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    round_lines are the lines the NPCs fired before this group have already decided to say in the same round, as
+    {"role": agent_id, "content": text}. They are shown in `shared_recent` marked `just_said`, so a later NPC hears what is
+    being said and the round reads as a conversation, not a row of monologues. They change this prompt only, never what
+    anyone remembers (a line also in the shared timeline is shown once, as just said).
 
     idle=True builds a turn nobody spoke in (an NPC prompted by a wake): no `player_input`, speaking_role "idle" for
     every agent. Measured 2026-12-19 (Living Doc): it speaks in about a third of replies where the empty-input prompt
@@ -398,7 +407,7 @@ def build_prompt(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
-            unseen_events=unseen_events, wakes=wakes, idle=idle,
+            unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
         return [
@@ -411,7 +420,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
-        affordances=affordances, unseen_events=unseen_events, wakes=wakes, idle=idle,
+        affordances=affordances, unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines,
     )
 
     if stable_prefix:
@@ -473,6 +482,7 @@ def _build_data_payload(
     unseen_events: dict[str, list[str]] | None = None,
     wakes: dict[str, list[dict[str, Any]]] | None = None,
     idle: bool = False,
+    round_lines: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -494,7 +504,7 @@ def _build_data_payload(
     # 1a (stable) is skipped when pre-serialized as shared prefix.
     # 1b (tick-fresh) is always included — it changes each turn.
     group_context = _build_group_context_fresh(
-        ctx, present_ids, harmonic_state, emotional_deltas, urgency=urg,
+        ctx, present_ids, harmonic_state, emotional_deltas, urgency=urg, round_lines=round_lines,
     )
     if not skip_stable:
         # Inline stable layer when no shared prefix provided (single-NPC or fallback)
@@ -611,9 +621,13 @@ def _build_group_context_fresh(
     harmonic_state: "HarmonicState | None" = None,
     emotional_deltas: "dict[str, EmotionalDelta | None] | None" = None,
     urgency: float = 0.0,
+    round_lines: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Layer 1b — tick-fresh shared block, identical for all NPCs in the
     same dispatch batch but different each tick.
+
+    round_lines (see build_prompt) are appended to shared_recent marked `just_said`. They are this moment's speech, so
+    the crisis gate that drops older history does not drop them.
 
     Fields: present_npcs, shared_recent (verbatim tier — NPC speech only,
     player input excluded), shared_events (world events this tick),
@@ -626,8 +640,14 @@ def _build_group_context_fresh(
 
     gm = ctx.group_memory
     # Verbatim history dropped under high urgency (crisis = tactical focus).
-    if urgency < 0.5 and gm.verbatim:
-        group["shared_recent"] = gm.verbatim[-10:]
+    recent: list[dict[str, Any]] = list(gm.verbatim[-10:]) if urgency < 0.5 else []
+    if round_lines:
+        # A line already in the timeline (recorded at once, with no Falcon reporting) is shown once, as just said.
+        heard = {(line.get("role"), line.get("content")) for line in round_lines}
+        recent = [e for e in recent if (e.get("role"), e.get("content")) not in heard]
+        recent = (recent + [{**line, "just_said": True} for line in round_lines])[-10:]
+    if recent:
+        group["shared_recent"] = recent
 
     shared_events = [event_kinds.clip(event_kinds.describe(e)) for e in shared_world_events(ctx)]
     if shared_events:

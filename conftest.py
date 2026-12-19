@@ -23,6 +23,18 @@ def _reset_round_policy_state():
             routes._wake_detector.reset()
             routes._identity_retry_after.clear()
             routes._active_round = None
+            routes._idle_sink = None
+            if routes._idle_task is not None and not routes._idle_task.done():
+                try:
+                    routes._idle_task.cancel()
+                except RuntimeError:  # its loop is already closed
+                    pass
+            routes._idle_task = None
+            routes._idle_chain = 0
+            routes._players_waiting = 0
+            routes._recent_directed.clear()
+            routes._last_npc_speech = None
+            routes._last_heartbeat = None
     reset()
     yield
     reset()
