@@ -30,6 +30,7 @@ from shared.constants import (
     COLLECTION_SESSION_CONTEXT,
 )
 
+from .memory_payload import point_text, point_time
 from .qdrant_client import get_points_by_ids, scroll_filtered, set_point_payload
 
 logger = logging.getLogger(__name__)
@@ -94,8 +95,8 @@ class Rehydrator:
             # No arc chain — return the MAX essence text directly
             return [
                 {
-                    "text": mp["payload"].get("content", ""),
-                    "game_ts": mp["payload"].get("game_ts", 0),
+                    "text": point_text(mp["payload"]),
+                    "game_ts": point_time(mp["payload"]),
                     "event_type": "compressed_essence",
                 }
                 for mp in max_points
@@ -116,8 +117,8 @@ class Rehydrator:
             # No RAW chain — return arc summary text
             return [
                 {
-                    "text": ap["payload"].get("content", ""),
-                    "game_ts": ap["payload"].get("game_ts", 0),
+                    "text": point_text(ap["payload"]),
+                    "game_ts": point_time(ap["payload"]),
                     "event_type": "arc_summary",
                 }
                 for ap in arc_points
@@ -128,8 +129,8 @@ class Rehydrator:
 
         results = [
             {
-                "text": rp["payload"].get("content", ""),
-                "game_ts": rp["payload"].get("game_ts", 0),
+                "text": point_text(rp["payload"]),
+                "game_ts": point_time(rp["payload"]),
                 "event_type": rp["payload"].get("event_type", ""),
             }
             for rp in raw_points
@@ -205,7 +206,7 @@ class Rehydrator:
         )
         return [
             {
-                "text": s["payload"].get("content", ""),
+                "text": point_text(s["payload"]),
                 "stash_reason": s["payload"].get("stash_reason", ""),
                 "stashed_at": s["payload"].get("timestamp", ""),
             }

@@ -13,6 +13,7 @@ See plan: Goal Resonance for Progeny — Phase 1.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from qdrant_client.models import FieldCondition, Filter, MatchValue
@@ -66,13 +67,17 @@ async def prime_goals(
     goal payloads, so it does not need the in-memory pool.
     """
     owner_filter = _owner_filter(agent_id)
-    emotional_hits = await search_vector(
-        collection=COLLECTION_GOALS, vector_name="emotional",
-        query=emotional_query, limit=broad_limit, query_filter=owner_filter,
-    )
-    semantic_hits = await search_vector(
-        collection=COLLECTION_GOALS, vector_name="semantic",
-        query=semantic_query, limit=broad_limit, query_filter=owner_filter,
+    # Independent searches: at once, one round trip's worth of time instead of two (retrieval measured the same
+    # shape on 2026-12-18: 89 ms one after the other, 46 ms together).
+    emotional_hits, semantic_hits = await asyncio.gather(
+        search_vector(
+            collection=COLLECTION_GOALS, vector_name="emotional",
+            query=emotional_query, limit=broad_limit, query_filter=owner_filter,
+        ),
+        search_vector(
+            collection=COLLECTION_GOALS, vector_name="semantic",
+            query=semantic_query, limit=broad_limit, query_filter=owner_filter,
+        ),
     )
 
     return prime_from_hits(

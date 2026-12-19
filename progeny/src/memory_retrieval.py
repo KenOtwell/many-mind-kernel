@@ -16,6 +16,7 @@ See living doc §Multi-Axis Retrieval and §Buffer-Sequenced Retrieval.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from shared.constants import (
     COLLECTION_NPC_MEMORIES,
 )
 
+from .memory_payload import point_text, point_time
 from .qdrant_client import get_points_by_ids, search_vector
 
 logger = logging.getLogger(__name__)
@@ -120,19 +122,23 @@ class MemoryRetriever:
             must=[FieldCondition(key="agent_id", match=MatchValue(value=agent_id))]
         )
 
-        emotional_hits = await search_vector(
-            collection=COLLECTION_NPC_MEMORIES,
-            vector_name="emotional",
-            query=emotional_query,
-            limit=broad_limit,
-            query_filter=agent_filter,
-        )
-        semantic_hits = await search_vector(
-            collection=COLLECTION_NPC_MEMORIES,
-            vector_name="semantic",
-            query=semantic_query,
-            limit=broad_limit,
-            query_filter=agent_filter,
+        # The two searches are independent, so they run at once: measured against Falcon's Qdrant (2026-12-18)
+        # a sequential pair is two round trips, a concurrent pair costs about one.
+        emotional_hits, semantic_hits = await asyncio.gather(
+            search_vector(
+                collection=COLLECTION_NPC_MEMORIES,
+                vector_name="emotional",
+                query=emotional_query,
+                limit=broad_limit,
+                query_filter=agent_filter,
+            ),
+            search_vector(
+                collection=COLLECTION_NPC_MEMORIES,
+                vector_name="semantic",
+                query=semantic_query,
+                limit=broad_limit,
+                query_filter=agent_filter,
+            ),
         )
 
         # Step 2: Merge and score with λ(t) blending
@@ -205,7 +211,7 @@ class MemoryRetriever:
             payload = hit.get("payload", {})
             scores[pid] = RetrievalResult(
                 point_id=pid,
-                content=payload.get("content", ""),
+                content=point_text(payload),
                 tier=payload.get("tier", "RAW"),
                 score=lambda_t * hit["score"],
                 emotional_score=hit["score"],
@@ -223,7 +229,7 @@ class MemoryRetriever:
             else:
                 scores[pid] = RetrievalResult(
                     point_id=pid,
-                    content=payload.get("content", ""),
+                    content=point_text(payload),
                     tier=payload.get("tier", "RAW"),
                     score=complement * hit["score"],
                     semantic_score=hit["score"],
@@ -251,7 +257,7 @@ class MemoryRetriever:
             return
         ln2_over_halflife = math.log(2) / halflife
         for c in candidates:
-            game_ts = c.payload.get("game_ts", 0)
+            game_ts = point_time(c.payload)
             age = max(current_ts - game_ts, 0)
             decay = math.exp(-ln2_over_halflife * age)
             c.recency_score = decay
@@ -351,8 +357,8 @@ class MemoryRetriever:
                     for rp in raw_points:
                         seen_raw_ids.add(rp["id"])
                         bundle.recent.append({
-                            "text": rp["payload"].get("content", ""),
-                            "game_ts": rp["payload"].get("game_ts", 0),
+                            "text": point_text(rp["payload"]),
+                            "game_ts": point_time(rp["payload"]),
                             "event_type": rp["payload"].get("event_type", ""),
                         })
 
@@ -364,7 +370,7 @@ class MemoryRetriever:
                     seen_raw_ids.add(anchor.point_id)
                     bundle.recent.append({
                         "text": anchor.content,
-                        "game_ts": anchor.payload.get("game_ts", 0),
+                        "game_ts": point_time(anchor.payload),
                         "event_type": anchor.payload.get("event_type", ""),
                     })
 

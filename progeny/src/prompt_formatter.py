@@ -49,6 +49,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from progeny.src import event_kinds
 from shared.config import settings
 from shared.constants import EMOTIONAL_AXES, EMOTIONAL_DIM, ZERO_SEMAGRAM
 from progeny.src.agent_scheduler import ScheduledAgent
@@ -338,8 +339,13 @@ def build_prompt(
     split_stable: bool | None = None,
     addressee_id: Any = ADDRESSEE_UNRESOLVED,
     affordances: dict[str, dict[str, Any]] | None = None,
+    unseen_events: dict[str, list[str]] | None = None,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    unseen_events maps agent_id -> the narrative events that NPC has not been shown yet, oldest first, as sentences
+    (progeny/src/narrative_ledger.py). Given, it is the source of each agent's `recent_events`; left out, they
+    come from the turn context's own event buffers, as they did before the ledger.
 
     affordances maps agent_id -> that NPC's affordance block (progeny.src.affordances);
     it is shown only in the NPC's own agent block, at every tier.
@@ -371,6 +377,7 @@ def build_prompt(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
+            unseen_events=unseen_events,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
         return [
@@ -383,7 +390,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
-        affordances=affordances,
+        affordances=affordances, unseen_events=unseen_events,
     )
 
     if stable_prefix:
@@ -442,6 +449,7 @@ def _build_data_payload(
     skip_stable: bool = False,
     addressee_id: Any = ADDRESSEE_UNRESOLVED,
     affordances: dict[str, dict[str, Any]] | None = None,
+    unseen_events: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -477,6 +485,7 @@ def _build_data_payload(
             fact_pool, bundle, urg,
             identity_clause=(identities or {}).get(scheduled.agent_id),
             affordance=(affordances or {}).get(scheduled.agent_id),
+            unseen=(unseen_events.get(scheduled.agent_id, []) if unseen_events is not None else None),
         )
         # Speaking role: addressee responds fully, bystanders stay quiet,
         # group_addressed means everyone can speak but should differentiate.
@@ -539,6 +548,31 @@ def _build_group_context_stable(
     return group
 
 
+SHARED_EVENTS_SHOWN = 10
+
+
+def shared_world_events(ctx: TurnContext) -> list:
+    """The world events the shared scene shows: the newest few that are something that happened (not state)."""
+    shown = [e for e in ctx.world_events
+             if event_kinds.is_narrative(e.event_type) and event_kinds.describe(e)]
+    return shown[-SHARED_EVENTS_SHOWN:]
+
+
+# How many of an NPC's unseen events its block shows, by tier; the rest are counted (`earlier_events_not_shown`).
+RECENT_EVENTS_SHOWN: dict[int, int] = {0: 20, 1: 5, 2: 2}
+
+
+def _recent_events(buf, unseen: list[str] | None, limit: int) -> tuple[list[str], int]:
+    """(the newest `limit` events the NPC has not seen, how many older ones are not shown).
+
+    With a ledger's `unseen` list that is what the NPC has not been shown; without one (callers that never had a
+    ledger) it is the turn context's own events for the NPC.
+    """
+    texts = list(unseen) if unseen is not None else [e.raw_data for e in (buf.events if buf else [])]
+    shown = texts[-limit:]
+    return shown, len(texts) - len(shown)
+
+
 def _build_group_context_fresh(
     ctx: TurnContext,
     present_ids: list[str],
@@ -563,7 +597,7 @@ def _build_group_context_fresh(
     if urgency < 0.5 and gm.verbatim:
         group["shared_recent"] = gm.verbatim[-10:]
 
-    shared_events = [e.raw_data for e in ctx.world_events[-10:] if e.raw_data]
+    shared_events = [event_kinds.clip(event_kinds.describe(e)) for e in shared_world_events(ctx)]
     if shared_events:
         group["shared_events"] = shared_events
 
@@ -627,8 +661,12 @@ def _build_agent_block(
     urgency: float = 0.0,
     identity_clause: dict[str, Any] | None = None,
     affordance: dict[str, Any] | None = None,
+    unseen: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build a single agent block (Layer 2) scaled by tier AND urgency.
+
+    `unseen` is what this NPC has not been shown yet (see _recent_events). A Tier 3 stub shows no events at all, so
+    the caller must not count them as seen.
 
     `affordance` (the commands this NPC may use) rides in every tier's block, with the NPC's
     active task when it has one: Tiers 2-3 mostly nudge dials, but they can be on an errand.
@@ -666,9 +704,7 @@ def _build_agent_block(
 
     # --- Tier 2: minimal block ---
     if tier == 2:
-        recent_events = []
-        if buf:
-            recent_events = [e.raw_data for e in buf.unread()[-2:]]
+        recent_events, not_shown = _recent_events(buf, unseen, RECENT_EVENTS_SHOWN[2])
         block = {
             "agent_id": agent_id,
             "tier": tier,
@@ -681,13 +717,13 @@ def _build_agent_block(
             block["active_task"] = buf.active_task
         if recent_events:
             block["recent_events"] = recent_events
+        if not_shown:
+            block["earlier_events_not_shown"] = not_shown
         return block
 
     # --- Tier 1: abbreviated block ---
     if tier == 1:
-        recent_events = []
-        if buf:
-            recent_events = [e.raw_data for e in buf.unread()[-5:]]
+        recent_events, not_shown = _recent_events(buf, unseen, RECENT_EVENTS_SHOWN[1])
         memory = buf.memory if buf else TieredMemory()
 
         block = {
@@ -702,6 +738,8 @@ def _build_agent_block(
             block["affordances"] = affordance
         if recent_events:
             block["recent_events"] = recent_events
+        if not_shown:
+            block["earlier_events_not_shown"] = not_shown
 
         # Dialogue history — abbreviated: last 3 entries, trimmed by urgency
         if urgency < 0.7 and memory.verbatim:
@@ -723,9 +761,7 @@ def _build_agent_block(
         return block
 
     # --- Tier 0: full block (with curvature-driven truncation) ---
-    recent_events = []
-    if buf:
-        recent_events = [e.raw_data for e in buf.unread()[-10:]]
+    recent_events, not_shown = _recent_events(buf, unseen, RECENT_EVENTS_SHOWN[0])
 
     memory = buf.memory if buf else TieredMemory()
     harmonic_data = _build_harmonic_data(agent_id, harmonic_state, tier)
@@ -737,6 +773,8 @@ def _build_agent_block(
         "harmonic_state": harmonic_data,
         "recent_events": recent_events,
     }
+    if not_shown:
+        block["earlier_events_not_shown"] = not_shown
     if identity_clause:
         block["identity"] = identity_clause
     if affordance:

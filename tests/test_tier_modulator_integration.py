@@ -175,8 +175,9 @@ class TestEndToEndModulatorsTierScaling:
         assert "emotional_dynamics" in lydia
         assert "snap" in lydia["emotional_dynamics"]
         assert "tension" in lydia["emotional_dynamics"]
-        # Lydia gets up to 10 events
-        assert len(lydia.get("recent_events", [])) <= 10
+        # Lydia gets the most events of any tier (the limit is prompt_formatter.RECENT_EVENTS_SHOWN[0])
+        from progeny.src.prompt_formatter import RECENT_EVENTS_SHOWN
+        assert len(lydia.get("recent_events", [])) <= RECENT_EVENTS_SHOWN[0]
 
         # Tier 1 (Belethor): curvature, no buffers
         belethor = agents["Belethor"]

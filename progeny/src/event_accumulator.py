@@ -20,7 +20,9 @@ from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
 from progeny.src.conversation_partner import (
     Being, ConversationPartner, parse_being_list, parse_participants,
 )
+from progeny.src import event_kinds
 from progeny.src.fact_pool import NpcBitIndex
+from progeny.src.narrative_ledger import NarrativeLedger
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -116,21 +118,15 @@ class TieredMemory:
     keywords: list[str] = field(default_factory=list)      # max 10
 
 
-# Events an NPC has not been shown yet are carried from round to round, but never more than this many.
-CARRY_MAX = 20
-
-
 @dataclass
 class AgentBuffer:
     """Per-agent event buffer across turns.
 
-    `events` are the ones that arrived since the last flush (each is processed once: emotions, memory writes).
-    `carry` are older ones this NPC has not been shown in a prompt yet because it did not fire in the round
-    that flushed them (a round fires only a few NPCs). They only feed the prompt's recent events.
+    `events` are the ones that arrived since the last flush (each is processed once: emotions, memory writes). What
+    an NPC has not yet been SHOWN is a different question, answered by the narrative ledger (EventAccumulator.ledger).
     """
     agent_id: str
     events: list[TypedEvent] = field(default_factory=list)
-    carry: list[TypedEvent] = field(default_factory=list)
     memory: TieredMemory = field(default_factory=TieredMemory)
     active_task: str = ""
     earshot_bits: int = 0  # Bitvector: which other agents are within hearing range
@@ -150,10 +146,6 @@ class AgentBuffer:
 
     def clear(self) -> None:
         self.events.clear()
-
-    def unread(self) -> list[TypedEvent]:
-        """What this NPC has not been shown yet, oldest first: the carried events, then the fresh ones."""
-        return self.carry + self.events
 
 
 @dataclass
@@ -238,6 +230,8 @@ class EventAccumulator:
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
         # NPC's affordance properties (progeny/src/affordances.py). Cleared with the session.
         self._registrations: dict[str, dict] = {}
+        # Narrative events cached per NPC until it next fires, with a cursor per NPC (progeny/src/narrative_ledger.py).
+        self.ledger = NarrativeLedger()
         # ATMS fact pool — bitvector-tagged world knowledge
         self._fact_pool = fact_pool
         # Group-level shared timeline — the canonical record of "what happened"
@@ -267,6 +261,8 @@ class EventAccumulator:
         self._prev_active_npc_ids = current_set
 
         self._active_npc_ids = active_ids
+        for npc_id in active_ids:
+            self.ledger.watch(npc_id)  # an NPC starts at the end of the stream: it did not see what came before
         has_player_input = False
         if package.player_name and package.player_name.strip():
             self.player_name = package.player_name.strip()
@@ -347,6 +343,7 @@ class EventAccumulator:
             if event_type == "location":
                 self.current_location = event.raw_data
                 self._world_events.append(event)
+                self._cache_narrative(event, [])
                 self._record_fact(event, present_ids)
                 continue
 
@@ -361,6 +358,7 @@ class EventAccumulator:
             if not routed:
                 # World/info events without a clear agent owner
                 self._world_events.append(event)
+            self._cache_narrative(event, [a for a, _ in agent_roles if not self._is_non_agent(a)])
 
             # Update earshot bitvectors from _speech companion data
             self._update_earshot(event)
@@ -444,6 +442,42 @@ class EventAccumulator:
             out["hostile"] = [f"{name} x{n}" if n > 1 else name for name, n in hostile.items()]
         return out
 
+    def _cache_narrative(self, event: TypedEvent, routed_agents: list[str]) -> None:
+        """Cache an event for the NPCs who perceived it, if it is something that happened.
+
+        State events (`infonpc`, stats, registrations) are not cached. The player's own speech is not either: it is
+        the turn's `player_input`, each hearer's dialogue history and a memory. A line an NPC said is perceived by
+        its speaker, its listener and the companions the game lists as near; an item transfer by both parties; any
+        other event by the NPC(s) it was routed to, or by everyone present when it has no owner.
+        """
+        if not event_kinds.is_narrative(event.event_type):
+            return
+        if event_kinds.is_players_speech(event, self._active_npc_ids):
+            return
+        text = event_kinds.clip(event_kinds.describe(event, self._is_non_agent))
+        if not text:
+            return
+        pd = event.parsed_data or {}
+        audience: set[str] | None = set(routed_agents) if routed_agents else None
+        if audience is not None and event.event_type == "_speech":
+            audience |= {c for c in pd.get("companions", []) if c and not self._is_non_agent(c)}
+        elif event.event_type == "itemtransfer":
+            audience = (audience or set()) | {str(pd[k]) for k in ("source", "dest") if pd.get(k)}
+        if audience is not None:
+            audience = {a for a in audience if not self._is_non_agent(a)}
+            if not audience:
+                return
+        self.ledger.append(event, text, audience)
+
+    def unseen_events(self, agent_id: str, exclude: "set[int] | frozenset[int]" = frozenset()) -> tuple[list[str], int]:
+        """(what this NPC has not seen, oldest first, as sentences; the ledger position they were read at).
+
+        `exclude` is a set of `id(event)` already shown another way (the group's shared events). The position is
+        what to hand to `ledger.mark_seen` once a prompt showing these has actually been answered.
+        """
+        upto = self.ledger.last_seq()
+        return [e.text for e in self.ledger.unseen(agent_id, exclude)], upto
+
     def _is_non_agent(self, name: object) -> bool:
         """True for names that must never become an agent: the built-in set, placeholders, the player's name."""
         return _is_non_agent(name) or (self.player_name is not None and name == self.player_name)
@@ -514,7 +548,6 @@ class EventAccumulator:
         for agent_id, buf in self._agent_buffers.items():
             snap = AgentBuffer(agent_id=agent_id)
             snap.events = list(buf.events)
-            snap.carry = list(buf.carry)
             snap.dialogue_history = buf.dialogue_history  # Shared ref is OK — persists
             snapshot_buffers[agent_id] = snap
 
@@ -542,29 +575,6 @@ class EventAccumulator:
         self._pending_player_input = None
         return context
 
-    def refresh_carry(self, turn_context: TurnContext) -> None:
-        """Bring a turn's snapshot up to date with the live carry.
-
-        The snapshot is taken the moment the player speaks, but the round before it may still be finishing and
-        settling its own carry. Call this when the round starts (under the pipeline lock).
-        """
-        for agent_id, snap in turn_context.agent_buffers.items():
-            live = self._agent_buffers.get(agent_id)
-            snap.carry = list(live.carry) if live is not None else []
-
-    def settle_carry(self, turn_context: TurnContext, fired: set[str]) -> None:
-        """After a round (finished or aborted): what each NPC has and has not been shown.
-
-        An NPC that fired has seen its carried and fresh events. One that did not keeps them, so its next turn
-        still sees what happened while it waited (capped at CARRY_MAX, newest kept). Events that arrived after
-        the snapshot are in the live `events` and are not touched.
-        """
-        for agent_id, snap in turn_context.agent_buffers.items():
-            live = self._agent_buffers.get(agent_id)
-            if live is None:
-                continue
-            live.carry = [] if agent_id in fired else (snap.carry + snap.events)[-CARRY_MAX:]
-
     def distance_to_player(self, name: str) -> Optional[float]:
         """Game units from the player to this NPC per the latest scene poll, or None (no poll, or not in it)."""
         if self.scene is None:
@@ -575,10 +585,15 @@ class EventAccumulator:
         return None
 
     def is_far_away(self, name: str) -> Optional[bool]:
-        """The game's "(far away)" flag for this NPC in the latest `infonpc` list, or None if it was not listed."""
+        """True when the latest `infonpc` list marks this NPC "(far away)" OR does not list it at all (out of range).
+
+        None only before the game has sent any list. An NPC that is registered but not listed has left the
+        player's range, so it counts as far (Ken, 2026-12-19); the list arrives every few seconds, so a newcomer
+        counts as far until the next one.
+        """
         if self._earshot_beings is None:
             return None
-        return self._earshot_beings.get(name)
+        return self._earshot_beings.get(name, True)
 
     def record_agent_output(
         self,
@@ -929,3 +944,4 @@ class EventAccumulator:
         self._registrations.clear()
         self.scene = None
         self.partner.clear()
+        self.ledger.reset()

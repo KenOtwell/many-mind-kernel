@@ -1,7 +1,7 @@
 """A round fires only a few NPCs, and the player speaking again aborts it (queue Phase 2, step B).
 
   - the addressee first, then the highest-priority NPCs, up to the round size; the rest wait, none is dropped;
-  - an NPC that waits keeps the events it has not been shown (AgentBuffer.carry), so its next turn sees them, once;
+  - an NPC that waits keeps the events it has not been shown (the narrative ledger), so its next turn sees them, once;
   - the player speaking aborts the round in flight: the model call is cancelled, nothing of it is recorded, a frame
     already sent stays sent, and a round that sent nothing still sends the one empty `final` frame;
   - a session reset makes everyone new to the policy again.
@@ -62,6 +62,11 @@ class Watched(Scripted):
         prompts = [m for _, a, m in self.history if a == agent]
         return prompt_payload(prompts[nth])["agents"][0].get("recent_events", [])
 
+    def omitted(self, agent: str, nth: int = -1) -> int:
+        """How many older events that prompt said it did not show."""
+        prompts = [m for _, a, m in self.history if a == agent]
+        return prompt_payload(prompts[nth])["agents"][0].get("earlier_events_not_shown", 0)
+
 
 def _patched(llm: Watched):
     async def generate(messages, **kwargs):
@@ -82,9 +87,9 @@ def _turn(text: str, ids, distances: dict[str, float] | None = None) -> TickPack
 
 
 def _hurt(agent: str, text: str) -> TypedEvent:
-    """A game event about one NPC: it lands in that NPC's own buffer."""
-    return TypedEvent(event_type="updatestats", local_ts="t", game_ts=1.0, raw_data=text,
-                      parsed_data={"npc_name": agent})
+    """A narrative game event that only one NPC perceives (an item it gave away): the ledger caches it for that NPC."""
+    return TypedEvent(event_type="itemtransfer", local_ts="t", game_ts=1.0, raw_data=text,
+                      parsed_data={"source": agent, "dest": "Player", "item_name": "gold", "count": 1})
 
 
 def _asked(llm: Watched) -> list[str]:
@@ -171,16 +176,28 @@ class TestWhatAWaitingNpcHasNotBeenShown:
             assert "Ysolda took a hit." not in llm.recent_events("Ysolda")  # it was shown, so it is not carried on
 
     @pytest.mark.asyncio
-    async def test_the_carry_is_capped(self):
-        from progeny.src.event_accumulator import CARRY_MAX
+    async def test_nothing_is_dropped_the_prompt_shows_the_newest_and_counts_the_rest(self):
+        from progeny.src.prompt_formatter import RECENT_EVENTS_SHOWN
+        shown = RECENT_EVENTS_SHOWN[0]
         llm = Watched()
         with _patched(llm):
-            for n in range(CARRY_MAX + 15):
-                await routes.ingest_tick(TickPackage(events=[_hurt("Ysolda", f"hit {n}")], active_npc_ids=IDS,
+            for n in range(shown + 15):
+                await routes.ingest_tick(TickPackage(events=[_hurt("Ysolda", f"gave {n}")], active_npc_ids=IDS,
                                                      scene=_scene(NEAR_TO_FAR)))
-            await routes.ingest_tick(_turn("Hello everyone!", IDS, NEAR_TO_FAR), emit=Frames())
-        carried = routes._accumulator._agent_buffers["Ysolda"].carry
-        assert len(carried) == CARRY_MAX and carried[-1].raw_data == f"hit {CARRY_MAX + 14}"
+            assert len(routes._accumulator.ledger.unseen("Ysolda")) == shown + 15  # all cached, none dropped
+            await routes.ingest_tick(_turn("Ysolda, what happened?", IDS, NEAR_TO_FAR), emit=Frames())
+            assert llm.recent_events("Ysolda") == [f"gave {n}" for n in range(15, shown + 15)]  # the newest, in order
+            assert llm.omitted("Ysolda") == 15
+            assert routes._accumulator.ledger.unseen("Ysolda") == []  # once it has been shown, it is seen
+
+    @pytest.mark.asyncio
+    async def test_state_events_are_never_cached(self):
+        """Stats lines, registrations and the like just update state: they are not something that happened."""
+        stats = TypedEvent(event_type="updatestats", local_ts="t", game_ts=1.0, raw_data="Ysolda@1@50@100",
+                           parsed_data={"npc_name": "Ysolda"})
+        with _patched(Watched()):
+            await routes.ingest_tick(TickPackage(events=[stats], active_npc_ids=IDS))
+        assert routes._accumulator.ledger.unseen("Ysolda") == []
 
 
 class TestThePlayerSpeakingAbortsTheRound:
@@ -294,6 +311,24 @@ class TestThePlayerSpeakingAbortsTheRound:
         # Belethor was never asked in round one, and sees the event, once, in round two.
         assert llm.recent_events("Belethor").count("Belethor took a hit.") == 1
         assert [a for t, a, _ in llm.history if a == "Belethor"] == ["Belethor"]
+
+    @pytest.mark.asyncio
+    async def test_the_npc_whose_generation_was_cancelled_has_not_seen_its_events_either(self):
+        gate = asyncio.Event()
+        llm = Watched(gates={"Lydia": gate})
+        ids = ["Lydia", "Belethor"]
+        with _patched(llm):
+            await routes.ingest_tick(TickPackage(events=[_hurt("Lydia", "Lydia gave a coin.")], active_npc_ids=ids))
+            first = asyncio.create_task(routes.ingest_tick(_turn("Lydia, first.", ids), emit=Frames()))
+            await asyncio.wait_for(llm.started["Lydia"].wait(), 2)
+            assert "Lydia gave a coin." in llm.recent_events("Lydia")  # round one's prompt showed it...
+            second = asyncio.create_task(routes.ingest_tick(_turn("Lydia, again.", ids), emit=Frames()))
+            await asyncio.sleep(0.05)
+            assert routes._accumulator.ledger.unseen("Lydia")  # ...but the answer never came, so it is still unseen
+            gate.set()
+            await asyncio.wait_for(asyncio.gather(first, second), 5)
+        assert llm.recent_events("Lydia").count("Lydia gave a coin.") == 1  # shown again in round two, then seen
+        assert routes._accumulator.ledger.unseen("Lydia") == []
 
     @pytest.mark.asyncio
     async def test_a_data_tick_never_aborts_a_round(self):

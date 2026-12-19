@@ -60,6 +60,7 @@ from progeny.src import goal_lifecycle
 from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
+from progeny.src import event_kinds
 from progeny.src import round_policy
 from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
 from progeny.src import acquaintance
@@ -251,22 +252,33 @@ async def _prime_goals_for_turn(
             view.strangers[aid] = strangers
     social_id = social_goals.social_goal_id()
 
+    # The resonance probes (two Qdrant searches each) are independent per NPC and read only that NPC's own state,
+    # so they run all at once; what they CHANGE (nudges, lifecycle, dopamine) is then applied one NPC at a time in
+    # the old order. Before this they ran one NPC after another, two searches at a time.
+    probes = [aid for aid in turn_context.active_npc_ids if _goal_pool.by_owner(aid)]
+    probe_args = {}
+    for aid in probes:
+        probe_delta = _harmonic_state.get_delta(aid)
+        probe_args[aid] = (_harmonic_state.get_semagram(aid),
+                           probe_delta.lambda_t if probe_delta is not None else 0.5)
+    primed = dict(zip(probes, await asyncio.gather(
+        *(goal_priming.prime_goals(aid, semantic_query, probe_args[aid][0], lambda_t=probe_args[aid][1])
+          for aid in probes),
+        return_exceptions=True)))
+
     results: dict[str, goal_priming.GoalPrimingResult] = {}
     for agent_id in turn_context.active_npc_ids:
         owned = _goal_pool.by_owner(agent_id)
         if not owned:
             continue
 
-        emotional_query = _harmonic_state.get_semagram(agent_id)
         delta = _harmonic_state.get_delta(agent_id)
-        lambda_t = delta.lambda_t if delta is not None else 0.5
 
-        try:
-            res = await goal_priming.prime_goals(
-                agent_id, semantic_query, emotional_query, lambda_t=lambda_t,
-            )
-        except Exception:
-            logger.exception("Goal priming failed for %s", agent_id)
+        res = primed.get(agent_id)
+        if res is None:
+            continue
+        if isinstance(res, BaseException):
+            logger.error("Goal priming failed for %s: %s", agent_id, res)
             continue
 
         # Defeasible lifecycle: recompute predicates and transition per-agent
@@ -890,13 +902,21 @@ def _build_group_messages(
     memory_bundles: dict[str, MemoryBundle] | None = None,
     stable_prefix: str | None = None,
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
-) -> tuple[list[dict[str, str]], dict[str, frozenset[str]]]:
-    """The prompt for one dispatch group, and the commands each of its NPCs may use. Reads live state: call it
-    under _pipeline_lock, right before the generation, so the prompt shows what the NPCs just did."""
+) -> tuple[list[dict[str, str]], dict[str, frozenset[str]], dict[str, int]]:
+    """The prompt for one dispatch group, the commands each of its NPCs may use, and the narrative-ledger position
+    each NPC's prompt was built at. Reads live state: call it under _pipeline_lock, right before the generation, so
+    the prompt shows what the NPCs just did and everything each NPC has not yet been shown."""
     identities: dict[str, Any] = {}
     npc_affordances: dict[str, dict[str, Any]] = {}
     allowed: dict[str, frozenset[str]] = {}
+    # What each NPC has not been shown, from the ledger. The world events the shared scene already shows are left
+    # out of the NPC's own list so a line is not said twice.
+    already_in_scene = {id(e) for e in prompt_formatter.shared_world_events(turn_context)}
+    unseen_events: dict[str, list[str]] = {}
+    shown_upto: dict[str, int] = {}
     for scheduled in group.agents:
+        unseen_events[scheduled.agent_id], shown_upto[scheduled.agent_id] = _accumulator.unseen_events(
+            scheduled.agent_id, already_in_scene)
         kernel = identity_kernel.get(scheduled.agent_id)
         if kernel is not None:
             clause = kernel.self_clause()
@@ -919,8 +939,9 @@ def _build_group_messages(
         stable_prefix=stable_prefix,
         addressee_id=addressee_id,
         affordances=npc_affordances or None,
+        unseen_events=unseen_events,
     )
-    return messages, allowed
+    return messages, allowed, shown_upto
 
 
 async def _generate_group(
@@ -968,7 +989,7 @@ async def _run_group(
     Returns (agent_responses, generate_result). On LLM error returns empty + None.
     (The round itself builds and generates separately, so it can release the pipeline lock in between.)
     """
-    messages, allowed = _build_group_messages(
+    messages, allowed, _ = _build_group_messages(
         group, turn_context, all_active_npc_ids, emotional_deltas, memory_bundles,
         stable_prefix, addressee_id)
     return await _generate_group(group, messages, allowed, turn_context, all_active_npc_ids,
@@ -1083,7 +1104,7 @@ async def ingest_tick(package: TickPackage, emit: FrameSink | None = None) -> Tu
 
     A player line ABORTS the round in flight (see _abort_active_round): its generation is cancelled, which
     closes the connection to the model server and frees the slot at once, and the NPCs it had not yet
-    fired keep what they had not been shown (AgentBuffer.carry). _round_lock then lets the new round
+    fired keep what they had not been shown (the narrative ledger). _round_lock then lets the new round
     start as soon as the old one has wound down. Who fires and how many is round_policy's decision.
 
     emit: when given, each NPC's response is handed to it as a TurnResponse frame as soon as that NPC is
@@ -1164,7 +1185,9 @@ class _Round:
     turn_id: UUID = field(default_factory=uuid4)  # Falcon names each line (turn_id, agent_id); one per round
     aborted: bool = False                  # the player spoke again: stop firing, drop what is in flight
     generating: "asyncio.Task | None" = None   # the model call in flight, so an abort can cancel it
-    fired: set[str] = field(default_factory=set)  # NPCs whose result was applied (they have seen their events)
+    fired: set[str] = field(default_factory=set)  # NPCs whose result was applied
+    # agent -> the narrative ledger position its prompt was built at; its cursor moves there once the prompt is answered
+    shown_upto: dict[str, int] = field(default_factory=dict)
 
 
 def _abort_active_round() -> None:
@@ -1191,10 +1214,6 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     global _reminding_queue
     start = time.monotonic()
     logger.info("Tick %s: turn trigger — player: %s", tick_id, turn_context.player_input[:80])
-
-    # The snapshot was taken when the player spoke, perhaps while the round before this one was still
-    # finishing: take the carry (events an NPC has not been shown yet) as that round left it.
-    _accumulator.refresh_carry(turn_context)
 
     # Consume last tick's remindings — these become this tick's memory context.
     # The one-tick delay is the anti-recursion guard: retrieval results from
@@ -1350,30 +1369,41 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     # memories every tick — only when fear exceeds their baseline.
     # When curvature is high (volatile), the delta (direction of change)
     # is blended in to capture shift-congruent memories.
+    #
+    # All NPCs are retrieved AT ONCE (asyncio.gather), not one after another. Measured against Falcon's Qdrant
+    # (2026-12-18, 5 NPCs): one after another took 446 ms, all at once 91 ms (the same as a single NPC), and the
+    # addressee alone first then the other four took 179 ms, so doing the addressee first buys nothing.
     try:
         if shared_embedding.is_loaded() and shared_emotional.is_loaded():
             player_emb = shared_embedding.embed_one(turn_context.player_input)
             semantic_query = player_emb.tolist()
+            now_ts = _game_clock.now()
+            queries = []
             for agent in roster:
                 agent_id = agent.agent_id
                 delta = emotional_deltas.get(agent_id)
-                lambda_t = delta.lambda_t if delta else 0.5
-                # Q = fast - slow: deviation from personality baseline.
-                # What's unusual for this NPC right now.
-                emo_query = _harmonic_state.get_deviation(agent_id)
-                bundle = await _memory_retriever.retrieve_for_agent(
+                queries.append(dict(
                     agent_id=agent_id,
                     semantic_query=semantic_query,
-                    emotional_query=emo_query,
-                    lambda_t=lambda_t,
-                    current_game_ts=_game_clock.now(),
+                    # Q = fast - slow: deviation from personality baseline. What's unusual for this NPC now.
+                    emotional_query=_harmonic_state.get_deviation(agent_id),
+                    lambda_t=delta.lambda_t if delta else 0.5,
+                    current_game_ts=now_ts,
                     referents=turn_context.active_npc_ids,
-                )
+                ))
+            t_retrieval = time.monotonic()
+            bundles = await asyncio.gather(
+                *(_memory_retriever.retrieve_for_agent(**kwargs) for kwargs in queries),
+                return_exceptions=True)  # one NPC's failure must not cost the others their memories
+            for kwargs, bundle in zip(queries, bundles):
+                if isinstance(bundle, BaseException):
+                    logger.warning("Memory retrieval failed for %s (non-fatal): %s", kwargs["agent_id"], bundle)
+                    continue
                 # Store in reminding queue for NEXT tick (not this prompt)
-                _reminding_queue[agent_id] = bundle
+                _queue_bundle(_reminding_queue, kwargs["agent_id"], bundle)
             logger.info(
-                "Tick %s: retrieved %d bundles → reminding queue (next tick)",
-                tick_id, len(_reminding_queue),
+                "Tick %s: retrieved %d bundles in %dms → reminding queue (next tick)",
+                tick_id, len(_reminding_queue), int((time.monotonic() - t_retrieval) * 1000),
             )
     except Exception as exc:
         logger.warning("Memory retrieval failed (non-fatal): %s", exc)
@@ -1423,7 +1453,7 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
                 _accumulator.partner.partner)
 
     # Who fires this round: the addressee first, then the highest priority, up to the round size. The rest stay
-    # eligible (their staleness keeps growing) and keep what they have not been shown (AgentBuffer.carry).
+    # eligible (their staleness keeps growing) and keep what they have not been shown (the narrative ledger).
     chosen = round_policy.choose(_npc_signals(turn_context, all_agent_ids), turn_addressee)
     fire_roster = [next(a for a in roster if a.agent_id == agent_id) for agent_id in chosen]
     logger.info("Tick %s: round of %d from %d present: %s (waiting: %s)", tick_id, len(fire_roster),
@@ -1454,23 +1484,33 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     )
 
 
+def _queue_bundle(queue: dict[str, MemoryBundle], agent_id: str, bundle: MemoryBundle) -> None:
+    """Put an NPC's retrieved memories in the reminding queue, keeping what is already queued for it.
+
+    Recognition and valence conditioning queue remindings earlier in the same tick; a plain assignment here used
+    to overwrite them, so an NPC that recognised a newcomer lost that recall whenever it was also retrieved for.
+    """
+    existing = queue.get(agent_id)
+    if existing is None:
+        queue[agent_id] = bundle
+        return
+    existing.recent.extend(bundle.recent)
+    existing.summaries.extend(bundle.summaries)
+    existing.expandable_refs.extend(bundle.expandable_refs)
+    existing.lore_hits.extend(bundle.lore_hits)
+
+
 def _event_memory_text(event: Any, active_npc_ids: list[str]) -> str:
     """What an NPC's memory of a perceived event says, or "" for none.
 
-    A `_speech` event is stored as the line it carries ("Lydia said to Ken: ..."), not as the JSON envelope the
-    game sent (audio path, companions, distance). The PLAYER's own `_speech` is skipped here: it is remembered
-    once per hearer by _remember_player_line, so the addressee does not get it twice.
+    A `_speech` event is stored as the line (event_kinds.describe: "Lydia said to Ken: ..."), not as the JSON
+    envelope the game sent. The PLAYER's own `_speech` is skipped here: it is remembered once per hearer by
+    _remember_player_line, so the addressee does not get it twice.
     """
     if event.event_type == "_speech" and event.parsed_data:
-        speaker = str(event.parsed_data.get("speaker") or "")
-        speech = str(event.parsed_data.get("speech") or "").strip()
-        if speaker not in active_npc_ids:
-            return ""  # the player: see _remember_player_line
-        if not speech:
-            return event.raw_data or ""
-        listener = str(event.parsed_data.get("listener") or "")
-        to = f" to {listener}" if listener and not _accumulator._is_non_agent(listener) else ""
-        return f"{speaker} said{to}: {speech}"
+        if event_kinds.is_players_speech(event, active_npc_ids):
+            return ""
+        return event_kinds.describe(event, _accumulator._is_non_agent) or (event.raw_data or "")
     return event.raw_data or ""
 
 
@@ -1580,9 +1620,10 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                 break
             async with _pipeline_lock:
                 await _commit_lines(wait=False)  # what Falcon settled meanwhile belongs in this prompt
-                messages, allowed = _build_group_messages(
+                messages, allowed, shown_upto = _build_group_messages(
                     group, ctx, ctx.active_npc_ids, rnd.emotional_deltas, rnd.memory_bundles,
                     rnd.stable_prefix, rnd.addressee_id)
+                rnd.shown_upto.update(shown_upto)
             # The model call runs as its own task so an abort can cancel exactly it (and so close the
             # connection to the model server) without cancelling this coroutine.
             rnd.generating = asyncio.create_task(_generate_group(
@@ -1602,8 +1643,12 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                 await _apply_group(rnd, group, responses, result)
                 if result is not None:
                     rnd.fired.update(group.agent_ids)
-                    for agent_id in group.agent_ids:
-                        _fire_log.mark(agent_id)
+                    for scheduled in group.agents:
+                        _fire_log.mark(scheduled.agent_id)
+                        # The NPC has now been shown what its prompt held. A Tier 3 stub shows no events, so it has
+                        # seen none: they wait for a fuller turn. An aborted or failed generation never gets here.
+                        if scheduled.tier < 3:
+                            _accumulator.ledger.mark_seen(scheduled.agent_id, rnd.shown_upto[scheduled.agent_id])
             all_responses.extend(responses)
             gen_results.append(result)
 
@@ -1746,9 +1791,6 @@ def _finish_round(rnd: _Round, all_responses: list[AgentResponse],
     of the stable prompt layer, and that layer must stay byte-identical across the round for prefix reuse.
     """
     ctx = rnd.turn_context
-
-    # What each NPC has and has not been shown: the ones that did not fire keep their events for next time.
-    _accumulator.settle_carry(ctx, rnd.fired)
 
     # Slide memory windows — compress overflow after new entries recorded
     for agent_id in ctx.active_npc_ids:
