@@ -65,6 +65,7 @@ from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
 from progeny.src import event_kinds
 from progeny.src import idle
+from progeny.src import recall_shadow
 from progeny.src import round_policy
 from progeny.src import wakes
 from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
@@ -171,6 +172,10 @@ DIRECTED_DEDUPE_SECONDS = 90.0
 # clock) and when the last heartbeat turn was given. Both are None at the start of a session.
 _last_npc_speech: float | None = None
 _last_heartbeat: float | None = None
+# Recall wakes in SHADOW mode (progeny/src/recall_shadow.py): built on first use; the observation tasks in flight (one at a
+# time: a tick that arrives while one runs is not looked at).
+_recall_shadow: Any = None
+_shadow_tasks: set = set()
 
 
 # ---------------------------------------------------------------------------
@@ -1212,7 +1217,10 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         _wake_detector.reset()  # the next view of the scene is a baseline again
         _wake_board.reset()
         _reset_heartbeat()
+        if _recall_shadow is not None:
+            _recall_shadow.habituation.reset()
     await _post_wakes(package)
+    _shadow_recall(package, turn_context)
 
     # Sleep-time memory reconsolidation: a goodnight session event triggers an
     # offline pass (REM probe -> SWS reinterpret) over each known agent's
@@ -1241,6 +1249,76 @@ async def _post_wakes(package: TickPackage) -> None:
             _note_npc_speech()
     for posting in _wake_detector.observe(view) + wakes.speech_wakes(events, view.registered, _accumulator._is_non_agent):
         _apply_posting(posting)
+
+
+def _get_recall_shadow() -> "recall_shadow.RecallShadow":
+    global _recall_shadow
+    if _recall_shadow is None:
+        async def embed(text: str) -> list[float]:
+            return (await asyncio.to_thread(shared_embedding.embed_one, text)).tolist()
+
+        _recall_shadow = recall_shadow.RecallShadow(
+            embed=embed, resonate=_memory_retriever.resonate, prime=goal_priming.prime_goals,
+            ready=lambda: shared_embedding.is_loaded() and shared_emotional.is_loaded())
+    return _recall_shadow
+
+
+def _context_texts(agent_id: str) -> list[str]:
+    """Everything already in front of an NPC, as texts: its own history, the shared timeline, what it has not yet seen and its
+    pending wakes. A memory whose words are among them is not a recollection (progeny/src/context_dedupe.py)."""
+    texts: list[str] = []
+    buf = _accumulator._agent_buffers.get(agent_id)
+    if buf is not None:
+        texts += [str(m.get("content", "")) for m in buf.memory.verbatim]
+        texts += list(buf.memory.compressed) + list(buf.memory.keywords)
+    group = _accumulator._group_memory
+    texts += [str(m.get("content", "")) for m in group.verbatim[-10:]]
+    texts += list(group.compressed[-10:]) + list(group.keywords[-10:])
+    texts += _accumulator.unseen_events(agent_id)[0]
+    texts += [w.text for w in _wake_board.pending(agent_id)]
+    return texts
+
+
+def _shadow_recall(package: TickPackage, turn_context: TurnContext | None) -> None:
+    """Recall wakes in shadow mode: on a tick that carried something that happened and no player line, ask what it would remind
+    each NPC in earshot of, and write the answer down (progeny/src/recall_shadow.py). Posts nothing and changes nothing; it runs
+    as a task of its own, one at a time, so a slow search never delays the accept phase. Call under _pipeline_lock."""
+    if turn_context is not None or _shadow_tasks:
+        return
+    shadow = _get_recall_shadow()
+    if not shadow.enabled:
+        return
+    duplicates = _inferior_speech_duplicates(package.events)
+    texts = []
+    for e in package.events:
+        if id(e) in duplicates or not event_kinds.is_narrative(e.event_type):
+            continue
+        text = event_kinds.clip(event_kinds.describe(e, _accumulator._is_non_agent))
+        if text:
+            texts.append(text)
+    if not texts:
+        return
+    earshot = _accumulator.earshot_ids()
+    present = list(_accumulator._active_npc_ids)
+    views = []
+    for agent_id in present:
+        if earshot is not None and agent_id not in earshot:
+            continue
+        delta = _harmonic_state.get_delta(agent_id)
+        views.append(recall_shadow.NpcView(
+            agent_id=agent_id, emotional_query=_harmonic_state.get_deviation(agent_id),
+            lambda_t=delta.lambda_t if delta is not None else 0.5, referents=present, context=_context_texts(agent_id)))
+    if not views:
+        return
+    task = asyncio.get_running_loop().create_task(shadow.observe(" ".join(texts[-3:]), views, _game_clock.now()))
+    _shadow_tasks.add(task)
+    task.add_done_callback(_shadow_done)
+
+
+def _shadow_done(task: "asyncio.Task") -> None:
+    _shadow_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Recall shadow failed (ignored): %s", task.exception())
 
 
 def _apply_posting(posting: wakes.Posting) -> None:

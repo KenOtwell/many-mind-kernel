@@ -117,6 +117,37 @@ class MemoryRetriever:
         Returns:
             MemoryBundle ready for prompt assembly.
         """
+        anchors = await self.resonate(
+            agent_id, semantic_query, emotional_query, lambda_t, current_game_ts,
+            referents=referents, broad_limit=broad_limit, final_limit=final_limit,
+            recency_halflife=recency_halflife,
+        )
+
+        # Step 6: Expand anchors to arc context
+        bundle = await self._expand_to_bundle(agent_id, anchors)
+
+        logger.debug(
+            "Retrieved %d anchors for %s (λ=%.2f, %d recent, %d summaries)",
+            len(anchors), agent_id, lambda_t,
+            len(bundle.recent), len(bundle.summaries),
+        )
+        return bundle
+
+    async def resonate(
+        self,
+        agent_id: str,
+        semantic_query: list[float],
+        emotional_query: list[float],
+        lambda_t: float,
+        current_game_ts: float,
+        referents: Optional[list[str]] = None,
+        broad_limit: int = DEFAULT_BROAD_LIMIT,
+        final_limit: int = DEFAULT_FINAL_LIMIT,
+        recency_halflife: float = DEFAULT_RECENCY_HALFLIFE,
+    ) -> list[RetrievalResult]:
+        """Steps 1 to 5 of retrieval: the scored anchors, best first, with their score breakdown (semantic and emotional
+        similarity, recency, referent boost) and no arc expansion. This is what the recall shadow detector reads
+        (progeny/src/recall_shadow.py); `retrieve_for_agent` expands the same anchors into a bundle."""
         # Step 1: Broad dual-vector search
         agent_filter = Filter(
             must=[FieldCondition(key="agent_id", match=MatchValue(value=agent_id))]
@@ -155,17 +186,7 @@ class MemoryRetriever:
 
         # Step 5: Sort and take top anchors
         candidates.sort(key=lambda r: r.score, reverse=True)
-        anchors = candidates[:final_limit]
-
-        # Step 6: Expand anchors to arc context
-        bundle = await self._expand_to_bundle(agent_id, anchors)
-
-        logger.debug(
-            "Retrieved %d anchors for %s (λ=%.2f, %d recent, %d summaries)",
-            len(anchors), agent_id, lambda_t,
-            len(bundle.recent), len(bundle.summaries),
-        )
-        return bundle
+        return candidates[:final_limit]
 
     # ------------------------------------------------------------------
     # Lore retrieval (semantic only, no emotional axis)

@@ -35,6 +35,8 @@ def _reset_round_policy_state():
             routes._recent_directed.clear()
             routes._last_npc_speech = None
             routes._last_heartbeat = None
+            routes._recall_shadow = None
+            routes._shadow_tasks.clear()
     reset()
     yield
     reset()

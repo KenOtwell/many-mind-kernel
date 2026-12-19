@@ -49,7 +49,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from progeny.src import event_kinds
+from progeny.src import context_dedupe, event_kinds
 from shared.config import settings
 from shared.constants import EMOTIONAL_AXES, EMOTIONAL_DIM, ZERO_SEMAGRAM
 from progeny.src.agent_scheduler import ScheduledAgent
@@ -535,6 +535,8 @@ def _build_data_payload(
             agent_block["speaking_role"] = "bystander"
         agents.append(agent_block)
 
+    _drop_memories_in_context(ctx, group_context, agents, round_lines)
+
     payload: dict[str, Any] = {
         "group_context": group_context,
         "agents": agents,
@@ -546,6 +548,49 @@ def _build_data_payload(
         }
 
     return payload
+
+
+def _block_texts(block: dict[str, Any]) -> list[str]:
+    """The texts an agent's block already shows besides recalled memories."""
+    texts: list[str] = [str(m.get("content", "")) for m in block.get("dialogue_history", [])]
+    for key in ("compressed_history", "distant_memories", "recent_events", "private_knowledge"):
+        texts += [str(t) for t in block.get(key, [])]
+    texts += [str(w.get("what", "")) for w in block.get("wake", [])]
+    return texts
+
+
+def _drop_memories_in_context(ctx: TurnContext, group_context: dict[str, Any], agents: list[dict[str, Any]],
+                              round_lines: list[dict[str, str]] | None) -> None:
+    """Leave a recalled memory out of an agent's `state_history` when its words are already in the prompt (Ken, 2026-12-19).
+
+    "In the prompt" is the agent's own history, events and wakes, the shared scene as built, and the shared timeline (its
+    stable layer may be a separate message, so it is read from the turn context rather than from `group_context`). Retrieval
+    stores events and lines as memories, so the same thing can come back from the past while it is still on screen. Memories
+    only: nothing else is removed, and expandable references stay.
+    """
+    gm = ctx.group_memory
+    shared: list[str] = [str(m.get("content", "")) for m in gm.verbatim[-10:]]
+    shared += list(gm.compressed[-10:]) + list(gm.keywords[-10:])
+    shared += [str(m.get("content", "")) for m in group_context.get("shared_recent", [])]
+    shared += [str(t) for t in group_context.get("shared_events", [])]
+    shared += [str(m.get("content", "")) for m in (round_lines or [])]
+    for block in agents:
+        history = block.get("state_history")
+        if not history:
+            continue
+        on_screen = shared + _block_texts(block)
+        dropped = 0
+        for key in ("recent", "summaries"):
+            kept = [m for m in history.get(key, []) if not context_dedupe.in_context(str(m.get("text", "")), on_screen)]
+            dropped += len(history.get(key, [])) - len(kept)
+            if kept:
+                history[key] = kept
+            else:
+                history.pop(key, None)
+        if dropped:
+            logger.debug("Left %d recalled memories out of %s's prompt: already in context", dropped, block.get("agent_id"))
+        if not history:
+            block.pop("state_history", None)
 
 
 # ---------------------------------------------------------------------------
