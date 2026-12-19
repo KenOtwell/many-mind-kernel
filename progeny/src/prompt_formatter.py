@@ -117,6 +117,10 @@ react to it as your agent would.
   agents[]: private per-agent data — their inner state, memories, goals.
     Only YOU (as that agent's mind) see their full internal state.
     Other agents see only the group_display surface.
+    An agent's recent_events are what it has not yet seen of what happened (earlier_events_not_shown \
+counts older ones left out). An agent's wake, present only when there is something, lists things \
+that just happened which it may react to, oldest first, each with how many seconds ago. They are \
+news, not orders: react as that agent would, which may be to say or do nothing.
     An entry in an agent's dialogue_history marked interrupted ends in a dash: that agent was cut \
 off. Its unsaid field is what it had still to say; nobody else can see it. Pick it up again, change \
 it, or let it go, as that agent would.
@@ -340,8 +344,12 @@ def build_prompt(
     addressee_id: Any = ADDRESSEE_UNRESOLVED,
     affordances: dict[str, dict[str, Any]] | None = None,
     unseen_events: dict[str, list[str]] | None = None,
+    wakes: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    wakes maps agent_id -> the reasons it has pending (progeny/src/wakes.py), as [{"what", "seconds_ago"}], oldest
+    first. They go in that agent's block as `wake` (Tiers 0 to 2; a Tier 3 stub shows no events and no wakes).
 
     unseen_events maps agent_id -> the narrative events that NPC has not been shown yet, oldest first, as sentences
     (progeny/src/narrative_ledger.py). Given, it is the source of each agent's `recent_events`; left out, they
@@ -377,7 +385,7 @@ def build_prompt(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
-            unseen_events=unseen_events,
+            unseen_events=unseen_events, wakes=wakes,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
         return [
@@ -390,7 +398,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
-        affordances=affordances, unseen_events=unseen_events,
+        affordances=affordances, unseen_events=unseen_events, wakes=wakes,
     )
 
     if stable_prefix:
@@ -450,6 +458,7 @@ def _build_data_payload(
     addressee_id: Any = ADDRESSEE_UNRESOLVED,
     affordances: dict[str, dict[str, Any]] | None = None,
     unseen_events: dict[str, list[str]] | None = None,
+    wakes: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -486,6 +495,7 @@ def _build_data_payload(
             identity_clause=(identities or {}).get(scheduled.agent_id),
             affordance=(affordances or {}).get(scheduled.agent_id),
             unseen=(unseen_events.get(scheduled.agent_id, []) if unseen_events is not None else None),
+            wake=(wakes or {}).get(scheduled.agent_id),
         )
         # Speaking role: addressee responds fully, bystanders stay quiet,
         # group_addressed means everyone can speak but should differentiate.
@@ -662,8 +672,11 @@ def _build_agent_block(
     identity_clause: dict[str, Any] | None = None,
     affordance: dict[str, Any] | None = None,
     unseen: list[str] | None = None,
+    wake: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a single agent block (Layer 2) scaled by tier AND urgency.
+
+    `wake` is what has just happened that this NPC may react to (progeny/src/wakes.py); shown at Tiers 0 to 2.
 
     `unseen` is what this NPC has not been shown yet (see _recent_events). A Tier 3 stub shows no events at all, so
     the caller must not count them as seen.
@@ -719,6 +732,8 @@ def _build_agent_block(
             block["recent_events"] = recent_events
         if not_shown:
             block["earlier_events_not_shown"] = not_shown
+        if wake:
+            block["wake"] = wake
         return block
 
     # --- Tier 1: abbreviated block ---
@@ -740,6 +755,8 @@ def _build_agent_block(
             block["recent_events"] = recent_events
         if not_shown:
             block["earlier_events_not_shown"] = not_shown
+        if wake:
+            block["wake"] = wake
 
         # Dialogue history — abbreviated: last 3 entries, trimmed by urgency
         if urgency < 0.7 and memory.verbatim:
@@ -775,6 +792,8 @@ def _build_agent_block(
     }
     if not_shown:
         block["earlier_events_not_shown"] = not_shown
+    if wake:
+        block["wake"] = wake
     if identity_clause:
         block["identity"] = identity_clause
     if affordance:

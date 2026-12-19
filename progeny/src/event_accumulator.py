@@ -21,6 +21,7 @@ from progeny.src.conversation_partner import (
     Being, ConversationPartner, parse_being_list, parse_participants,
 )
 from progeny.src import event_kinds
+from progeny.src.wakes import SceneView
 from progeny.src.fact_pool import NpcBitIndex
 from progeny.src.narrative_ledger import NarrativeLedger
 
@@ -227,6 +228,9 @@ class EventAccumulator:
         # prompt presence) until a later `infonpc` lists them without the mark, or the session resets.
         # Kept across ticks: a body that drops out of range stays dead.
         self._dead: set[str] = set()
+        # How many `infonpc` lists have been read this session (0 = none): the wake detector uses it to tell a list that
+        # shows what was already there from one that shows a change.
+        self._list_version = 0
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
         # NPC's affordance properties (progeny/src/affordances.py). Cleared with the session.
         self._registrations: dict[str, dict] = {}
@@ -397,6 +401,7 @@ class EventAccumulator:
         if beings is None:
             return
         self._beings = beings
+        self._list_version += 1
         in_range: dict[str, bool] = {}
         all_dead: dict[str, bool] = {}  # two of one name (creatures): dead only if every one is
         for being in beings:
@@ -477,6 +482,25 @@ class EventAccumulator:
         """
         upto = self.ledger.last_seq()
         return [e.text for e in self.ledger.unseen(agent_id, exclude)], upto
+
+    def scene_view(self) -> SceneView:
+        """This tick's view of the scene for the wake detector (progeny/src/wakes.py): where the player is, who the game
+        lists (and who is far away), who is hostile or fighting, and which NPCs are present. The dead are in none of it."""
+        listed: dict[str, bool] = {}
+        hostile: dict[str, int] = {}
+        hostile_near: set[str] = set()
+        for being in self._beings or []:
+            if being.name in self._dead or "dead" in being.status:
+                continue
+            listed[being.name] = listed.get(being.name, True) and being.far_away  # far only if every one is
+            if "hostile" in being.status:
+                hostile[being.name] = hostile.get(being.name, 0) + 1
+                if not being.far_away:
+                    hostile_near.add(being.name)
+        return SceneView(
+            location=self.current_location, list_version=self._list_version, listed=listed, hostile=hostile,
+            hostile_near=frozenset(hostile_near), in_combat=frozenset(self.situation().get("in_combat", [])),
+            registered=frozenset(n for n in self._active_npc_ids if n not in self._dead))
 
     def _is_non_agent(self, name: object) -> bool:
         """True for names that must never become an agent: the built-in set, placeholders, the player's name."""
@@ -940,6 +964,7 @@ class EventAccumulator:
         self._player_speech_since_turn = False
         self._beings = None
         self._earshot_beings = None
+        self._list_version = 0
         self._dead.clear()
         self._registrations.clear()
         self.scene = None

@@ -13,7 +13,7 @@ take the next few; that is a later step.)
 
 Priority, for an NPC that is not the addressee:
 
-    priority = proximity * (BASE + salience + staleness) + TASK_BONUS * has_task
+    priority = proximity * (BASE + salience + staleness + WAKE_WEIGHT * has_wake) + TASK_BONUS * has_task
 
   proximity  1 / (1 + distance / PROXIMITY_SCALE), 0.5 at PROXIMITY_SCALE game units. The distance is the scene
              poll's (Falcon's `mmk_scene`); without it, the game's "far away" flag stands in (FAR_AWAY_PROXIMITY
@@ -24,6 +24,9 @@ Priority, for an NPC that is not the addressee:
              quiet NPC from being starved. An NPC that has never fired starts at NEVER_FIRED_STALENESS, so a
              newcomer gets an early turn (its recognition and introduction machinery runs on its first one).
   task       an NPC on a task (a collaborator) gets a flat bonus: it may be mid-errand.
+  wake       an NPC with a wake pending (progeny/src/wakes.py) has something to react to: it adds WAKE_WEIGHT inside the
+             bracket, like salience, so distance still counts. A wake makes an NPC eligible; this score and the cap
+             still decide who actually fires.
 
 Combat gets no override. An NPC in a fight shows up through its salience (curvature and snap) like anything
 else (Ken, 2026-12-18: combat is information, not control).
@@ -63,6 +66,9 @@ STALENESS_SECONDS = _env_float("MMK_STALENESS_SECONDS", 60.0)
 BASE = 0.25                    # so proximity alone orders NPCs that are otherwise equal
 SALIENCE_SATURATION = 0.5      # curvature + |snap| at which salience reaches 1 (the crisis threshold)
 TASK_BONUS = 0.5
+# A pending wake (progeny/src/wakes.py) counts like fully saturated salience, so it is scaled by proximity too: a far NPC
+# with a wake does not jump ahead of a near one that is otherwise as ready.
+WAKE_WEIGHT = _env_float("MMK_WAKE_WEIGHT", 1.0)
 UNKNOWN_PROXIMITY = 0.5        # no distance and no flag: everyone alike
 FAR_AWAY_PROXIMITY = 0.15      # the game says "(far away)"
 NEVER_FIRED_STALENESS = 1.0
@@ -78,6 +84,7 @@ class NpcSignal:
     snap: float = 0.0
     staleness: float = 0.0             # silence in units of STALENESS_SECONDS (see FireLog.staleness)
     has_task: bool = False
+    has_wake: bool = False             # a wake is pending for it: it has something to react to
 
 
 def proximity(distance: Optional[float], far_away: Optional[bool]) -> float:
@@ -95,7 +102,8 @@ def salience(curvature: float, snap: float) -> float:
 
 def priority(signal: NpcSignal) -> float:
     """The score one NPC is ranked by (see the module docstring)."""
-    weight = BASE + salience(signal.curvature, signal.snap) + max(0.0, signal.staleness)
+    weight = (BASE + salience(signal.curvature, signal.snap) + max(0.0, signal.staleness)
+              + (WAKE_WEIGHT if signal.has_wake else 0.0))
     score = proximity(signal.distance, signal.far_away) * weight
     return score + (TASK_BONUS if signal.has_task else 0.0)
 

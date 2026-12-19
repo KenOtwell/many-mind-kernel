@@ -35,7 +35,7 @@ from shared.schemas import (
 )
 from shared.constants import COLLECTION_NPC_MEMORIES, EMOTIONAL_DIM
 from mindcore import qdrant_wrapper
-from progeny.src.event_accumulator import EventAccumulator, TurnContext, _felt_vector
+from progeny.src.event_accumulator import EventAccumulator, TurnContext, _felt_vector, _inferior_speech_duplicates
 from progeny.src.line_ledger import LineLedger
 from progeny.src.game_clock import GameClock
 from progeny.src.lineage import Lineage
@@ -62,6 +62,7 @@ from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
 from progeny.src import event_kinds
 from progeny.src import round_policy
+from progeny.src import wakes
 from progeny.src.speech_floor import SESSION_RESET_TYPES, SpeechFloor
 from progeny.src import acquaintance
 from progeny.src import valence
@@ -142,6 +143,14 @@ _round_lock = asyncio.Lock()
 _active_round: "_Round | None" = None
 # When each NPC last fired: the staleness half of the round policy (progeny/src/round_policy.py).
 _fire_log = round_policy.FireLog()
+# Wake events (progeny/src/wakes.py): what has happened that an NPC may react to, pending until it fires, and the
+# detector that finds the edges in the scene tick by tick. A wake makes an NPC eligible; the round policy still chooses.
+_wake_board = wakes.WakeBoard()
+# Identity lookups run every tick now (the wake detector needs to know who is named), so a lookup that fails is not
+# tried again for this long.
+IDENTITY_RETRY_SECONDS = 30.0
+_identity_retry_after: dict[str, float] = {}
+_wake_detector = wakes.WakeDetector(is_named=lambda name: _is_named(name))
 
 
 # ---------------------------------------------------------------------------
@@ -859,6 +868,18 @@ def _apply_modulators_for_new_npcs(turn_context: TurnContext) -> None:
 
 
 async def _bootstrap_identities_for_new_npcs(turn_context: TurnContext) -> None:
+    """Load seed identity kernels for the NPCs of a turn that have none yet (see _bootstrap_identities)."""
+    await _bootstrap_identities(turn_context.active_npc_ids)
+
+
+def _is_named(name: str) -> bool:
+    """A NAMED NPC (Ken, 2026-12-19): one that has a seeded profile. The caller has already checked it is registered
+    (`addnpc`), which excludes creatures. A modded NPC with no profile does not count."""
+    kernel = identity_kernel.get(name)
+    return kernel is not None and kernel.is_seeded()
+
+
+async def _bootstrap_identities(agent_ids: list[str]) -> None:
     """Load seed identity kernels for NPCs seen for the first time (Phase 6a).
 
     Pure ID fetch from skyrim_npc_profiles — no embedding required. Cached per
@@ -868,17 +889,20 @@ async def _bootstrap_identities_for_new_npcs(turn_context: TurnContext) -> None:
     Qdrant error is left uncached so the next tick can retry.
     """
     loaded = 0
-    for agent_id in turn_context.active_npc_ids:
+    for agent_id in agent_ids:
         if identity_kernel.has(agent_id):
             continue
         slug = identity_kernel.agent_id_to_slug(agent_id)
         if not slug:
             identity_kernel.put(identity_kernel.IdentityKernel(agent_id=agent_id, slug=""))
             continue
+        if time.monotonic() < _identity_retry_after.get(agent_id, 0.0):
+            continue  # a lookup failed moments ago: do not make every tick wait for Qdrant again
         try:
             payload = await progeny_qdrant.read_profile(slug)
         except Exception:
             logger.debug("Identity bootstrap failed for %s", agent_id, exc_info=True)
+            _identity_retry_after[agent_id] = time.monotonic() + IDENTITY_RETRY_SECONDS
             continue
         if payload is None:
             # Negative cache: the seed has no such NPC — don't re-query each tick.
@@ -902,10 +926,11 @@ def _build_group_messages(
     memory_bundles: dict[str, MemoryBundle] | None = None,
     stable_prefix: str | None = None,
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
-) -> tuple[list[dict[str, str]], dict[str, frozenset[str]], dict[str, int]]:
-    """The prompt for one dispatch group, the commands each of its NPCs may use, and the narrative-ledger position
-    each NPC's prompt was built at. Reads live state: call it under _pipeline_lock, right before the generation, so
-    the prompt shows what the NPCs just did and everything each NPC has not yet been shown."""
+) -> tuple[list[dict[str, str]], dict[str, frozenset[str]], dict[str, Any]]:
+    """The prompt for one dispatch group, the commands each of its NPCs may use, and what each NPC's prompt held:
+    {"upto": narrative-ledger position, "wakes": ids of the pending wakes}. Reads live state: call it under
+    _pipeline_lock, right before the generation, so the prompt shows what the NPCs just did, everything each NPC has
+    not yet been shown, and what has just happened that it may react to."""
     identities: dict[str, Any] = {}
     npc_affordances: dict[str, dict[str, Any]] = {}
     allowed: dict[str, frozenset[str]] = {}
@@ -914,9 +939,12 @@ def _build_group_messages(
     already_in_scene = {id(e) for e in prompt_formatter.shared_world_events(turn_context)}
     unseen_events: dict[str, list[str]] = {}
     shown_upto: dict[str, int] = {}
+    wake_items: dict[str, list[dict[str, Any]]] = {}
+    wake_ids: dict[str, list[int]] = {}
     for scheduled in group.agents:
         unseen_events[scheduled.agent_id], shown_upto[scheduled.agent_id] = _accumulator.unseen_events(
             scheduled.agent_id, already_in_scene)
+        wake_items[scheduled.agent_id], wake_ids[scheduled.agent_id] = _wake_board.view(scheduled.agent_id)
         kernel = identity_kernel.get(scheduled.agent_id)
         if kernel is not None:
             clause = kernel.self_clause()
@@ -940,8 +968,9 @@ def _build_group_messages(
         addressee_id=addressee_id,
         affordances=npc_affordances or None,
         unseen_events=unseen_events,
+        wakes=wake_items,
     )
-    return messages, allowed, shown_upto
+    return messages, allowed, {"upto": shown_upto, "wakes": wake_ids}
 
 
 async def _generate_group(
@@ -1142,6 +1171,9 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         _speech_floor.reset()
         _own_lines.reset()  # nothing the old session said is remembered; Falcon will never settle it
         _fire_log.reset()   # nobody has fired in the new session
+        _wake_detector.reset()  # the next view of the scene is a baseline again
+        _wake_board.reset()
+    await _post_wakes(package)
 
     # Sleep-time memory reconsolidation: a goodnight session event triggers an
     # offline pass (REM probe -> SWS reinterpret) over each known agent's
@@ -1157,6 +1189,26 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         return AckResponse(tick_id=tick_id)
     return turn_context
 
+
+
+async def _post_wakes(package: TickPackage) -> None:
+    """Find this tick's wake events and post them to the NPCs they concern. Runs under _pipeline_lock, every tick."""
+    view = _accumulator.scene_view()
+    await _bootstrap_identities(sorted(view.registered))  # "named" needs the profile, and a data tick may be first
+    duplicates = _inferior_speech_duplicates(package.events)
+    events = [e for e in package.events if id(e) not in duplicates]
+    for posting in _wake_detector.observe(view) + wakes.speech_wakes(events, view.registered, _accumulator._is_non_agent):
+        _apply_posting(posting)
+
+
+def _apply_posting(posting: wakes.Posting) -> None:
+    if posting.resolves:  # not a wake: only those still holding an earlier reason about the subject hear of it
+        holders = _wake_board.resolve_all(posting.kind, posting.subject, posting.text, posting.resolves)
+        if holders:
+            logger.info("Wake resolved (%s %s) for %s", posting.kind, posting.subject, holders)
+        return
+    _wake_board.post(posting.agent_id, posting.kind, posting.subject, posting.text, silent=posting.silent)
+    logger.info("Wake: %s <- %s (%s): %s", posting.agent_id, posting.kind, posting.subject, posting.text)
 
 
 async def _play_turn(turn_context: TurnContext, tick_id: Any, emit: FrameSink | None) -> TurnResponse:
@@ -1188,6 +1240,7 @@ class _Round:
     fired: set[str] = field(default_factory=set)  # NPCs whose result was applied
     # agent -> the narrative ledger position its prompt was built at; its cursor moves there once the prompt is answered
     shown_upto: dict[str, int] = field(default_factory=dict)
+    shown_wakes: dict[str, list[int]] = field(default_factory=dict)  # agent -> the pending wakes its prompt held
 
 
 def _abort_active_round() -> None:
@@ -1234,6 +1287,10 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     # Who heard the player: only the NPCs in hearing range, whether or not they answer this turn. They get
     # the line in their dialogue history now and, below, as a memory.
     hearers = _accumulator.hearers_of_player(turn_context)
+    # Hearing the player makes an NPC eligible even if this round does not fire it. The reason is silent: the words are
+    # the turn's input and its history already, so it is cleared when the NPC fires but never shown as news.
+    for hearer in hearers:
+        _wake_board.post(hearer, "player_spoke", _accumulator.player_name or "player", "", silent=True)
 
     # Record player input in dialogue history for the NPCs who heard it.
     # Pass harmonic_state so each NPC's felt_at_receiving is captured.
@@ -1559,6 +1616,7 @@ def _npc_signals(turn_context: TurnContext, agent_ids: list[str]) -> list[round_
             snap=delta.snap if delta else 0.0,
             staleness=_fire_log.staleness(agent_id),
             has_task=bool(buf and buf.active_task),
+            has_wake=_wake_board.has(agent_id),
         ))
     return signals
 
@@ -1620,10 +1678,11 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                 break
             async with _pipeline_lock:
                 await _commit_lines(wait=False)  # what Falcon settled meanwhile belongs in this prompt
-                messages, allowed, shown_upto = _build_group_messages(
+                messages, allowed, shown = _build_group_messages(
                     group, ctx, ctx.active_npc_ids, rnd.emotional_deltas, rnd.memory_bundles,
                     rnd.stable_prefix, rnd.addressee_id)
-                rnd.shown_upto.update(shown_upto)
+                rnd.shown_upto.update(shown["upto"])
+                rnd.shown_wakes.update(shown["wakes"])
             # The model call runs as its own task so an abort can cancel exactly it (and so close the
             # connection to the model server) without cancelling this coroutine.
             rnd.generating = asyncio.create_task(_generate_group(
@@ -1649,6 +1708,8 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                         # seen none: they wait for a fuller turn. An aborted or failed generation never gets here.
                         if scheduled.tier < 3:
                             _accumulator.ledger.mark_seen(scheduled.agent_id, rnd.shown_upto[scheduled.agent_id])
+                            # The wakes it was shown are answered; ones posted since (or a stub's) stay pending.
+                            _wake_board.clear(scheduled.agent_id, rnd.shown_wakes.get(scheduled.agent_id, []))
             all_responses.extend(responses)
             gen_results.append(result)
 

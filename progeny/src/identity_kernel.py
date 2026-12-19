@@ -68,6 +68,11 @@ class IdentityKernel:
     voice_type: str = ""
     has_personality: bool = False
 
+    def is_seeded(self) -> bool:
+        """True when a profile was found for this NPC in `skyrim_npc_profiles`, False for the empty sentinel kept for
+        an NPC that has none (a modded NPC, a generic one). A template-only profile (no personality) counts."""
+        return bool(self.public or self.private or self.bio_text or self.tags or self.voice_type or self.has_personality)
+
     def occupation(self) -> str:
         return str(self.public.get("occupation", "")).strip()
 
