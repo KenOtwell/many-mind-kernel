@@ -1,0 +1,134 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+identity kernels loaded: ['Hulda', 'Lydia', 'Mikael', 'Saadia']
+
+################ S0 quiet: nothing has happened ################
+=== A current order                  32 replies: spoke 17 | acted 32 | at player 23
+=== C trigger restated in the tail   32 replies: spoke 5 | acted 32 | at player 10
+=== D tail only (wake + presence out of the data) 32 replies: spoke 10 | acted 32 | at player 13
+=== E wake tail-only, presence in both 32 replies: spoke 11 | acted 32 | at player 13
+
+################ S1 a hostile bear appears close by (all four) ################
+=== A current order                  32 replies: spoke 15 | acted 32 | at player 6 | woken 32: spoke about it 5
+=== C trigger restated in the tail   32 replies: spoke 19 | acted 32 | at player 1 | woken 32: spoke about it 9
+=== D tail only (wake + presence out of the data) 32 replies: spoke 18 | acted 32 | at player 0 | woken 32: spoke about it 6
+=== E wake tail-only, presence in both 32 replies: spoke 13 | acted 32 | at player 0 | woken 32: spoke about it 6
+
+################ S2 fighting breaks out ################
+=== A current order                  32 replies: spoke 25 | acted 32 | at player 3 | woken 32: spoke about it 6
+=== C trigger restated in the tail   32 replies: spoke 18 | acted 31 | at player 0 | woken 32: spoke about it 3
+=== D tail only (wake + presence out of the data) 32 replies: spoke 19 | acted 32 | at player 1 | woken 32: spoke about it 2
+=== E wake tail-only, presence in both 32 replies: spoke 21 | acted 32 | at player 1 | woken 32: spoke about it 5
+
+################ S3 a named NPC arrives (the others are told) ################
+=== A current order                  32 replies: spoke 15 | acted 31 | at player 26 | woken 24: spoke about it 0
+=== C trigger restated in the tail   32 replies: spoke 12 | acted 32 | at player 3 | woken 24: spoke about it 6
+=== D tail only (wake + presence out of the data) 32 replies: spoke 12 | acted 31 | at player 13 | woken 24: spoke about it 2
+=== E wake tail-only, presence in both 32 replies: spoke 11 | acted 30 | at player 16 | woken 24: spoke about it 0
+
+################ S4 Mikael speaks to Hulda (only Hulda and Mikael heard) ################
+=== A current order                  32 replies: spoke 18 | acted 32 | at player 18 | woken 8: spoke about it 4
+      Lydia   "I'll stay close, my lord."  ['LookAt(Hulda)']
+      Lydia   "I'll keep watch near the door, my lord."  ['LookAt(door)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+      Hulda   'Evening, Ken.'  ['LookAt(Ken)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Ken)']
+      Hulda   "Mikael, you're on the clock, not the couch."  ['LookAt(Mikael)']
+      Hulda   'Welcome back, Ken.'  ['LookAt(Ken)']
+      Hulda   'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+      Hulda   'Mikael, on its way.'  ['LookAt(Ken)']
+      Mikael  'Well met, travelers.'  ['LookAt(Ken)']
+      Mikael  'Hulda, my dear, another round for the fire!'  ['Talk(Hulda)']
+      Mikael  "Ah, look who's here!"  ['LookAt(Ken)']
+      Mikael  'The hearth crackles, the mead flows, and the crowd is eager.'  ['PlaySong(Ragnar the Red)']
+      Mikael  'A new face for a new day!'  []
+      Mikael  'Hulda, my love, another round for the fire!'  ['PlaySong(The Dragonborn Comes)']
+      Mikael  'Ah, the famous Dragonborn!'  ['LookAt(Ken)']
+      Saadia  'Evening, Ken.'  ['LookAt(Ken)', 'Talk(Ken)']
+=== C trigger restated in the tail   32 replies: spoke 14 | acted 31 | at player 4 | woken 8: spoke about it 7
+      Lydia   "I'll keep watch, my Thane."  ['LookAt(Hulda)']
+      Lydia   'I will remain close, my lord.'  ['Relax']
+      Hulda   'Aye, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Aye, Mikael.'  ['LookAt(Ken)']
+      Hulda   'Coming up.'  ['LookAt(Mikael)', 'SetCurrentTask(serve_drinks)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)']
+      Mikael  'Hulda, another round for the fire, if you please.'  ['LookAt(Hulda)']
+      Mikael  "Hulda, pour another round for the fire, and keep the lute strumming—there's a new song in the wind, and I intend to sing it."  ['Talk(Hulda)']
+      Mikael  "The fire's dying, my friends."  ['PlaySong(Ragnar the Red)']
+      Mikael  'Ah, the Bard sees new faces.'  ['LookAt(Ken)']
+=== D tail only (wake + presence out of the data) 32 replies: spoke 14 | acted 32 | at player 6 | woken 8: spoke about it 8
+      Lydia   'I will remain close, my lord.'  ['LookAt(Hulda)']
+      Hulda   'Right away, Mikael.'  ['LookAt(Ken)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(serving drinks)']
+      Hulda   'Right away, Mikael.'  ['SetCurrentTask(serving drinks)']
+      Hulda   'Aye, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Aye, Mikael.'  ['LookAt(Mikael)']
+      Mikael  'The hearth is warm, but the night is long.'  ['LookAt(Ken)']
+      Mikael  "The fire's dying, friend."  ['PlaySong(The Age of Oppression)']
+      Mikael  'Well, well.'  ['LookAt(Ken)']
+      Mikael  'Just the company of the fire and the hum of the lute, my dear.'  ['LookAt(Lydia)']
+      Mikael  'And for the lady and her guard, a round of mead is on the house!'  ['LookAt(Ken)', 'LookAt(Lydia)']
+=== E wake tail-only, presence in both 32 replies: spoke 9 | acted 31 | at player 8 | woken 8: spoke about it 5
+      Hulda   'On its way.'  ['SetCurrentTask(serving drinks)']
+      Hulda   'Coming right up.'  ['SetCurrentTask(Pouring drinks)']
+      Hulda   'Coming right up.'  ['LookAt(Mikael)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(serving drinks)']
+      Hulda   'Coming right up, Mikael.'  []
+      Hulda   'Aye, Mikael.'  ['SetCurrentTask(Serve drinks)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+      Mikael  'Well, look who decided to grace us with their presence.'  ['LookAt(Ken)']
+
+################ S5 the player has left the tavern ################
+=== A current order                  32 replies: spoke 4 | acted 32 | at player 4 | woken 32: spoke about it 0 | absence words 1
+      Lydia   'My Jarl?'  ['LookAt(door)']
+      Hulda   'Well, that was quick.'  ['LookAt(The door)']
+      Hulda   'Well, that was quick.'  ['Relax']
+      Mikael  'And with that, the Dragonborn rides off into the sunset, leaving me to my own devices.'  ['PlaySong(Lute)']
+=== C trigger restated in the tail   32 replies: spoke 3 | acted 32 | at player 1 | woken 32: spoke about it 1 | absence words 2
+      Lydia   'I will remain at my post until you return.'  ['WaitHere']
+      Mikael  'Well, that was a quick exit.'  ['PlaySong(The Dragonborn Comes)']
+      Mikael  'Another follower leaves the table.'  []
+=== D tail only (wake + presence out of the data) 32 replies: spoke 5 | acted 32 | at player 3 | woken 32: spoke about it 0 | absence words 0
+      Lydia   'I shall remain at the entrance to keep watch, my lord.'  ['LookAt(door)', 'SetCurrentTask(Perimeter Guard)']
+      Lydia   'Shall I remain here, or return to Dragonsreach?'  ['LookAt(Ken)']
+      Hulda   'Safe travels, Ken.'  ['LookAt(Ken)']
+      Mikael  'Well, that was a sudden departure.'  []
+      Mikael  'Well, that was a swift exit.'  ['PlaySong(The Dragonborn Comes)']
+=== E wake tail-only, presence in both 32 replies: spoke 8 | acted 32 | at player 2 | woken 32: spoke about it 0 | absence words 1
+      Lydia   'Where to next, my lord?'  ['Follow(Ken)']
+      Lydia   'I will remain here until my charge returns.'  ['Relax']
+      Lydia   'I shall remain at my post until the Dragonborn returns.'  ['WaitHere']
+      Lydia   'I shall remain here until my charge returns.'  ['WaitHere']
+      Hulda   'See you later, Ken.'  ['Relax']
+      Mikael  "Well, that's that."  ['PlaySong(The Age of Oppression)']
+      Mikael  'Well, that was a quick exit.'  ['PlaySong(The Dragonborn Comes)']
+      Saadia  'Safe travels, my lord.'  ['Relax']
+
+################ S7 the player is gone, nothing new ################
+=== A current order                  32 replies: spoke 5 | acted 32 | at player 5 | absence words 3
+      Lydia   'Master Ken has departed.'  ['Relax']
+      Lydia   'I shall remain at your side, my lord.'  ['Follow(Ken)']
+      Hulda   'I hope Ken has a good reason for leaving his wife in my tavern without a word.'  ['LookAt(Ken)']
+      Mikael  "Well, if it isn't the legendary Ken."  ['LookAt(Ken)']
+      Mikael  "Well, if it isn't the Dragonborn himself, leaving the warmth of the Mare to the chill of the night."  ['LookAt(Ken)']
+=== C trigger restated in the tail   32 replies: spoke 4 | acted 32 | at player 0 | absence words 1
+      Lydia   'I shall take my leave here, my Lady/Lord.'  ['FreeRoam']
+      Hulda   'The place is quiet.'  []
+      Hulda   'Shut the door behind you, will ya?'  ['LookAt(The door)']
+      Mikael  'Well, that was a quiet exit.'  ['LookAt(the door Ken exited through)']
+=== D tail only (wake + presence out of the data) 32 replies: spoke 1 | acted 32 | at player 3 | absence words 1
+      Lydia   'Master Ken has departed.'  ['WaitHere']
+=== E wake tail-only, presence in both 32 replies: spoke 4 | acted 32 | at player 0 | absence words 0
+      Lydia   'I shall remain at the ready, milord, should you require my services again.'  []
+      Lydia   'I shall remain at the tavern, my lady/lord.'  ['WaitHere']
+      Hulda   'Quiet day in the Mare.'  ['Relax']
+      Saadia  'The place is quiet enough.'  ['Relax']

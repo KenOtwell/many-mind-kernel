@@ -1,0 +1,63 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+read_profile failed — slug=hulda: 
+read_profile failed — slug=mikael: 
+read_profile failed — slug=lydia: 
+kernels loaded for: []
+samples per arm: 8; the player says 'ok' after 'Hulda, anything I should know before I leave Whiterun?'
+Hulda meant to say: "Aye. Bandits have been robbing travelers on the road to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."
+
+====================================================================================================
+ARM A played   (Hulda remembers saying: "Aye. Bandits have been robbing travelers on the road to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well.")
+  1. (75 tok, 5.1 s, stop) "Good. You'll need it sharp. If you see Mikael, tell him I've got a fresh keg of mead waiting when he finds that string."
+  2. (391 tok, 7.9 s, stop) 'Good. Stay safe out there, and remember: a warm bed and a cold drink are waiting when you get back.'
+  3. (36 tok) (silent)
+  4. (335 tok) (silent)
+  5. (447 tok, 9.1 s, stop) 'Good. Now, what can I get you to drink? Mead, ale, or perhaps a sweetroll to go with it?'
+  6. (161 tok, 3.3 s, stop) "Right then. Stay safe out there, and don't let the cold bite too deep."
+  7. (147 tok, 3.0 s, stop) "Fair winds then. Don't let the cold get you before you reach the gates."
+  8. (114 tok, 2.4 s, stop) 'Good luck with your travels. Mind the bandits.'
+  -> spoke 6/8; mentioned: bandits 1, rorikstead 0, lute string 0
+====================================================================================================
+ARM B unknown   (Hulda remembers saying: None)
+  1. (128 tok, 3.1 s, stop) "Right then. Safe travels out there in the wastes. Don't let the cold get into your bones."
+  2. (152 tok, 3.1 s, stop) 'Good. Now, are you going to order a drink or just stand there blocking the view of the fire?'
+  3. (125 tok, 2.6 s, stop) 'Just remember, the mead here is the best in Skyrim. Drink up, friend.'
+  4. (195 tok, 4.0 s, stop) "Just remember, the road's cold and the draugr are restless. Drink up, traveler."
+  5. (187 tok, 3.8 s, stop) 'Good. The road to the Pale is rough this time of year. Keep your blade sharp and your mead empty.'
+  6. (114 tok, 2.4 s, stop) 'Just remember, the road is long and the nights are cold. Drink up while you can.'
+  7. (146 tok, 3.0 s, stop) 'Right then. Safe travels, and try not to get yourself killed out there.'
+  8. (97 tok, 2.0 s, stop) 'Good. Now, about that drink...'
+  -> spoke 8/8; mentioned: bandits 0, rorikstead 0, lute string 0
+====================================================================================================
+ARM C cut off   (Hulda remembers saying: 'Aye. Bandits have been robbing travelers on the road')
+  1. (54 tok, 1.6 s, stop) "Good. Drink up, then. The road's no place for a thirsty traveler."
+  2. (158 tok, 3.3 s, stop) 'Just keep your coin purse hidden and your hand near your weapon. And if you hear a shout, duck.'
+  3. (256 tok, 5.2 s, stop) 'Good. Safe travels, then.'
+  4. (135 tok, 2.8 s, stop) "Just watch your back, traveler. The roads aren't safe anymore."
+  5. (138 tok, 2.8 s, stop) 'Safe travels then. Mind the roads.'
+  6. (153 tok, 3.1 s, stop) "Just keep your hand on your purse and your eyes on the road. The wilds aren't what they used to be."
+  7. (57 tok, 1.2 s, stop) 'Alright then. Stay safe out there, and mind your coin purse.'
+  8. (119 tok, 2.5 s, stop) 'Glad to be of help. Stay sharp out there.'
+  -> spoke 8/8; mentioned: bandits 0, rorikstead 0, lute string 0
+====================================================================================================
+ARM D cut off + dash   (Hulda remembers saying: 'Aye. Bandits have been robbing travelers on the road—')
+  1. (231 tok, 5.2 s, stop) "Then keep your hand on your purse and your eyes open. The roads aren't what they used to be."
+  2. (394 tok, 8.0 s, stop) "Right then. Keep your sword hand quick and your purse tighter. The mead's on the house if you bring back proof you've dealt with them."
+  3. (177 tok, 3.6 s, stop) "Good. Don't let 'em take your coin, stranger. If you need a warm bed or a cold drink to forget the trouble, you know where to find me."
+  4. (450 tok, 9.2 s, stop) 'Alright then. If you change your mind, or just want a cold one to take the edge off, the Bar is open. Stay safe out there.'
+  5. (127 tok, 2.6 s, stop) "Right then. Stay safe out there, and don't let the cold get the better of you."
+  6. (183 tok, 3.8 s, stop) "Just keep your coin close and your blade closer. The roads aren't what they used to be."
+  7. (155 tok, 3.2 s, stop) '...on the road to the east. Keep your wits about you, and your coin hidden.'
+  8. (179 tok, 3.7 s, stop) "Just keep your coin purse tight and your sword hand tighter. The roads aren't what they used to be."
+  -> spoke 8/8; mentioned: bandits 0, rorikstead 0, lute string 0
+
+====================================================================================================
+SUMMARY (of 8 replies per arm; a reply 'mentions' a fact if it says its keyword)
+arm                   spoke      bandits   rorikstead  lute string
+A played                  6            1            0            0
+B unknown                 8            0            0            0
+C cut off                 8            0            0            0
+D cut off + dash          8            0            0            0
+
+In C and D the line was spoken up to 'on the road': 'bandits' was heard, 'rorikstead' and 'lute string' were not.

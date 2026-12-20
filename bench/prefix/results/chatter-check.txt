@@ -1,0 +1,44 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== idle-shared-only: replied 10/24 -> about 1.2 replies per line with 3 listeners
+  [Quiet night tonight, i] Lydia   (silent)
+  [Quiet night tonight, i] Lydia   'I will stand by the door.'
+  [Quiet night tonight, i] Lydia   'It is quiet, my lord.'
+  [Quiet night tonight, i] Lydia   'It is a good evening for rest, my Dragonborn.'
+  [Quiet night tonight, i] Mikael  (silent)
+  [Quiet night tonight, i] Mikael  (silent)
+  [I do miss the old days] Lydia   'It is a warm welcome, my Thane.'
+  [I do miss the old days] Lydia   (silent)
+  [I do miss the old days] Lydia   (silent)
+  [I do miss the old days] Lydia   (silent)
+  [I do miss the old days] Mikael  'Hulda misses the road?'
+  [I do miss the old days] Mikael  "Hulda's got a point there."
+
+=== idle-wake: replied 12/24 -> about 1.5 replies per line with 3 listeners
+  [Quiet night tonight, i] Lydia   'It is.'
+  [Quiet night tonight, i] Lydia   (silent)
+  [Quiet night tonight, i] Lydia   'It is.'
+  [Quiet night tonight, i] Lydia   'It is quiet enough for my liking, milord.'
+  [Quiet night tonight, i] Mikael  'Quiet? Nay, Hulda.'
+  [Quiet night tonight, i] Mikael  (silent)
+  [I do miss the old days] Lydia   "Hulda, if you're speaking to me, I have ears."
+  [I do miss the old days] Lydia   'I should stand by the door.'
+  [I do miss the old days] Lydia   (silent)
+  [I do miss the old days] Lydia   (silent)
+  [I do miss the old days] Mikael  "The old days were fine for those who didn't have talent to burn, but the road calls to the ambitious."
+  [I do miss the old days] Mikael  'The old days?'
+
+=== player-style: replied 21/24 -> about 2.6 replies per line with 3 listeners
+  [Quiet night tonight, i] Lydia   'It is peaceful.'
+  [Quiet night tonight, i] Lydia   "Aye, m'lord."
+  [Quiet night tonight, i] Lydia   'It is quiet, my lord.'
+  [Quiet night tonight, i] Lydia   'Indeed, my lord.'
+  [Quiet night tonight, i] Mikael  'Quiet? Nay, my friend.'
+  [Quiet night tonight, i] Mikael  'Quiet? Nay, my friend.'
+  [I do miss the old days] Lydia   'The road is less kind now, my lady.'
+  [I do miss the old days] Lydia   'The road is dangerous, my lord.'
+  [I do miss the old days] Lydia   'The old days are gone, my lord.'
+  [I do miss the old days] Lydia   'Those days served their purpose, my lord.'
+  [I do miss the old days] Mikael  'The old days?'
+  [I do miss the old days] Mikael  'The road is where the stories are, Hulda.'

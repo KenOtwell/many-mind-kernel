@@ -1,0 +1,77 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+identity kernels loaded: ['Lydia', 'Hulda', 'Mikael', 'Saadia']
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 28852.82it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Dropped disallowed action for Mikael: AttackHunt -> Bear (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: SheatheWeapon (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Single response entry does not name 'Hulda'; using it positionally
+Single response entry does not name 'Hulda'; using it positionally
+Single response entry does not name 'Hulda'; using it positionally
+
+######## bear ########
+  OFF spoke 9/20 | at player 1 | reacts to the bear 18
+  ON  spoke 13/20 | at player 0 | reacts to the bear 18
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: A hostile Bear has appeared, close by. Return only valid JSON matching the response format.'
+
+######## belethor ########
+  OFF spoke 12/20 | at player 17 | reacts to Belethor 0
+  ON  spoke 11/20 | at player 4 | reacts to Belethor 15
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: Belethor has come near. Return only valid JSON matching the response format.'
+
+######## five wakes ########
+  OFF spoke 10/20 | at player 3 | danger addressed 10
+  ON  spoke 5/20 | at player 1 | danger addressed 17
+      tail: ...'essing: A hostile Bear has appeared, close by. Also: Fighting has broken out: Lydia, Bandit. Mikael said: "Another round for the fire, Hulda?" Belethor has come near. The player has left The Bannered Mare. Not present: Ken has left The Bannered Mare and cannot see or hear you. Return only valid JSON matching the response format.'
+      fresh player_status: 'Not present: Ken has left The Bannered Mare and cannot see or hear you.'
+
+######## gone (wake) ########
+  OFF spoke 11/20 | at player 15 | absence words 2
+  ON  spoke 2/20 | at player 1 | absence words 1
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: The player has left The Bannered Mare. Not present: Ken has left The Bannered Mare and cannot see or hear you. Return only valid JSON matching the response format.'
+      fresh player_status: 'Not present: Ken has left The Bannered Mare and cannot see or hear you.'
+        OFF Lydia   'Master Ken, I am ready for our next task.' [('Follow', 'Ken')]
+        OFF Lydia   "You're back." [('LookAt', 'Ken')]
+        OFF Lydia   'My Lord, it is good to be back in Whiterun.' [('LookAt', 'Ken'), ('Relax', '')]
+        ON  Lydia   'Master, you have gone without me.' [('Follow', 'Ken')]
+        ON  Mikael  'Well, the Dragonborn flies the coop.' [('LookAt', 'The door')]
+
+######## gone, later (standing) ########
+  OFF spoke 11/20 | at player 16 | absence words 0
+  ON  spoke 0/20 | at player 0 | absence words 0
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: nothing has just happened. Not present: Ken has left The Bannered Mare and cannot see or hear you. You are not on a task. Return only valid JSON matching the response format.'
+      fresh player_status: 'Not present: Ken has left The Bannered Mare and cannot see or hear you.'
+        OFF Lydia   'Shall I take a seat, or do you have other business to attend to?' [('LookAt', 'Ken')]
+        OFF Lydia   'I will stand by the door, my Thane.' [('LookAt', 'door'), ('Relax', '')]
+        OFF Lydia   'Shall I take a seat, or do you have need of me first, my lord?' [('LookAt', 'Hulda')]
+
+######## K2 repeat greeting? ########
+  OFF spoke 12/12 | at player 11 | greets or repeats 12
+  ON  spoke 5/12 | at player 7 | greets or repeats 1
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: nothing has just happened. You are not on a task. You last said, 40 seconds ago: "Welcome to the Bannered Mare." Return only valid JSON matching the response format.'
+        OFF Hulda   'Evening, Ken.' [('LookAt', 'Ken')]
+        OFF Hulda   'Evening, Ken.' [('LookAt', 'Ken')]
+        OFF Hulda   'Evening, Ken.' [('LookAt', 'Ken'), ('LookAt', 'Lydia')]
+        ON  Hulda   "The usual spot by the fire's open, Ken." [('LookAt', 'Lydia')]
+        ON  Hulda   'Welcome back, Ken.' [('LookAt', 'Ken')]
+        ON  Hulda   'Make yourselves comfortable.' []
+
+######## K3 carry on the task? ########
+  OFF spoke 8/12 | at player 8 | carries on 9 | greets the player 1
+  ON  spoke 1/12 | at player 1 | carries on 11 | greets the player 0
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Right now: nothing has just happened. You are on a task: Serving drinks to Mikael. You last said, 30 seconds ago: "Coming right up, Mikael." Return only valid JSON matching the response format.'
+        OFF Hulda   "That'll be three coppers, Mikael." [('LookAt', 'Mikael')]
+        OFF Hulda   'Just in time, Ken.' [('LookAt', 'Ken')]
+        OFF Hulda   'Coming right up, Mikael.' [('LookAt', 'Ken'), ('LookAt', 'Lydia')]
+        ON  Hulda   'Mikael, your ale.' [('Talk', 'Mikael')]
+
+######## K1 promise (line skipped by design) ########
+  OFF spoke 8/12 | at player 10 | honours the promise 5
+  ON  spoke 5/12 | at player 10 | honours the promise 2
+      tail: ...'For each agent listed, produce a response appropriate to their tier and current situation. Return only valid JSON matching the response format.'
+        OFF Hulda   "Shall I stand guard by the door, or is there a table you'd prefer?" [('LookAt', 'Hulda')]
+        OFF Hulda   "Your room's ready, Ken." [('LookAt', 'Ken')]
+        OFF Hulda   "I've got the key right here, Ken." [('LookAt', 'Ken')]
+        ON  Hulda   'Welcome to the Mare, Ken.' [('LookAt', 'Ken')]
+        ON  Hulda   'Aye, Ken.' [('LookAt', 'Ken')]
+        ON  Hulda   "The room's ready, Ken." [('LookAt', 'Lydia')]

@@ -1,0 +1,88 @@
+t0 Lydia    :   539 tokens, finish=stop, fields(tokens)={'name': 4, 'utterance': 22, 'actor_value_deltas': 27, 'actions': 9, 'updated_harmonics': 91, 'new_memories': 10}
+t0 Belethor :   348 tokens, finish=stop, fields(tokens)={'agent_id': 6, 'tier': 1, 'speaking_role': 5, 'actor_value_deltas': 35, 'actions': 4, 'updated_harmonics': 121, 'new_memories': 43}
+t0 Ysolda   :  1322 tokens, finish=stop, fields(tokens)={'agent_id': 4, 'tier': 1, 'speaking_role': 5, 'utterance': 29, 'actor_value_deltas': 43, 'actions': 4, 'updated_harmonics': 116, 'new_memories': 17}
+t0 Heimskr  :   553 tokens, finish=stop, fields(tokens)={'agent_id': 4, 'tier': 1, 'utterance': 28, 'actor_value_deltas': 28, 'actions': 9, 'updated_harmonics': 92, 'new_memories': 11}
+t1 Lydia    :   783 tokens, finish=stop, fields(tokens)={'agent_id': 4, 'tier': 1, 'speaking_role': 5, 'utterance': 25, 'actor_value_deltas': 45, 'actions': 19, 'updated_harmonics': 90, 'new_memories': 16}
+t1 Belethor :   433 tokens, finish=stop, fields(tokens)={'agent_id': 4, 'tier': 1, 'utterance': 21, 'actor_value_deltas': 35, 'actions': 8}
+t1 Ysolda   :   353 tokens, finish=stop, fields(tokens)={'agent_id': 5, 'tier': 1, 'speaking_role': 5, 'utterance': 1, 'actor_value_deltas': 35, 'actions': 7, 'updated_harmonics': 134, 'new_memories': 24}
+t1 Heimskr  :   815 tokens, finish=stop, fields(tokens)={'agent_id': 4, 'tier': 1, 'speaking_role': 5, 'utterance': 22, 'actor_value_deltas': 45, 'actions': 10, 'updated_harmonics': 109, 'new_memories': 17}
+
+mean tokens per field, per row:
+  Lydia     {'name': 4, 'utterance': 24, 'actor_value_deltas': 36, 'actions': 14, 'updated_harmonics': 90, 'new_memories': 13, 'agent_id': 4, 'tier': 1, 'speaking_role': 5}
+  Belethor  {'agent_id': 5, 'tier': 1, 'speaking_role': 5, 'actor_value_deltas': 35, 'actions': 6, 'updated_harmonics': 121, 'new_memories': 43, 'utterance': 21}
+  Ysolda    {'agent_id': 4, 'tier': 1, 'speaking_role': 5, 'utterance': 15, 'actor_value_deltas': 39, 'actions': 6, 'updated_harmonics': 125, 'new_memories': 20}
+  Heimskr   {'agent_id': 4, 'tier': 1, 'utterance': 25, 'actor_value_deltas': 36, 'actions': 10, 'updated_harmonics': 100, 'new_memories': 14, 'speaking_role': 5}
+
+--- Lydia output, first 1800 chars ---
+{
+  "responses": [
+    {
+      "name": "Lydia",
+      "utterance": "Aye, my lord/lady. I'll keep my eyes open. You focus on the Jarl.",
+      "actor_value_deltas": {
+        "Aggression": 0.2,
+        "Confidence": 0.1,
+        "Mood": 0.1
+      },
+      "actions": [
+        "MoveTo",
+        "ComeCloser"
+      ],
+      "updated_harmonics": {
+        "base_vector": [
+          -0.02,
+          -0.04,
+          -0.15,
+          -0.05,
+          0.2,
+          0.16,
+          -0.2,
+          0.21,
+          -0.37,
+          -0.02,
+          -0.29,
+          -0.03,
+          -0.21,
+          -0.08,
+          -0.1
+        ]
+      },
+      "new_memories": [
+        "Lydia received direct protective order from player."
+      ]
+    },
+    {
+      "name": "Belethor",
+      "utterance": "",
+      "actor_value_deltas": {
+        "Aggression": 0.0,
+        "Confidence": -0.05,
+        "Mood": 0.0,
+        "Assistance": 0.0
+      },
+      "actions": []
+    },
+    {
+      "name": "Ysolda",
+      "utterance": "",
+      "actor_value_deltas": {
+        "Aggression": 0.0,
+        "Confidence": 0.0,
+        "Mood": 0.0,
+        "Assistance": 0.0
+      },
+      "actions": []
+    },
+    {
+      "name": "Heimskr",
+      "utterance": "",
+      "actor_value_deltas": {
+        "Aggression": 0.0,
+        "Confidence": 0.0,
+        "Mood": 0.0,
+        "Assistance": 0.0
+      },
+      "actions": []
+    }
+  ]
+}

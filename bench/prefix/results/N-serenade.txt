@@ -1,0 +1,56 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+====================================================================================================
+PLAYER: "ok"   (addressee resolved: nobody in particular)
+
+  Lydia (122 tokens, 5.6 s):
+    says:         'I am ready for your next command, my Dragonborn.'
+    raw actions:  [{"command": "ComeCloser"}]
+    kept by extractor: ['ComeCloser']
+    dials:        Confidence=Average, Mood=Happy
+
+  Hulda (66 tokens, 1.9 s):
+    says:         'Welcome to the Bannered Mare. What can I get for you? Mead, ale, or perhaps something stronger to warm you up?'
+    raw actions:  [{"command": "Talk"}]
+    kept by extractor: ['Talk']
+    dials:        Confidence=Average, Mood=Happy
+
+  Mikael (174 tokens, 4.1 s):
+    says:         "A simple 'ok'? Such brevity! It lacks the flourish of a saga, but I shall take it as a compliment to my humble presence. Since you are here, and the fire is warm, perhaps you'd care to hear a new verse? Or would you prefer to listen to Saadia and me harmonize on 'The Whiterun Runner'? Just a suggestion."
+    raw actions:  [{"command": "Talk", "target": "Saadia"}]
+    kept by extractor: ['Talk(Saadia)']
+    dials:        Confidence=Average, Mood=Happy
+
+  Saadia (26 tokens, 1.0 s):
+    says:         (silent)
+    raw actions:  []
+    kept by extractor: -
+    dials:        Confidence=Average, Mood=Happy
+
+====================================================================================================
+PLAYER: "Yes, please play me a song."   (addressee resolved: nobody in particular)
+
+  Lydia (249 tokens, 5.6 s):
+    says:         'A fine choice, my lord. I shall remain vigilant while you enjoy the entertainment.'
+    raw actions:  [{"command": "SheatheWeapon"}]
+    kept by extractor: ['SheatheWeapon']
+    dials:        Aggression=Unaggressive, Confidence=Average, Mood=Happy
+
+  Hulda (74 tokens, 2.0 s):
+    says:         "Mikael's got the tunes, but the coin goes in my till. Make your order first, traveler, or I'll be charging you for the air you breathe."
+    raw actions:  []
+    kept by extractor: -
+    dials:        Confidence=Average, Mood=Happy
+
+  Mikael (176 tokens, 4.3 s):
+    says:         "A song? For the Dragonborn? Why, 'tis an honor that warms my heart more than this hearth! Prepare your ears, for I shall sing of the time I bested a Frost Troll with nothing but a lute and a wink. But first... perhaps a round of mead for the performer? 'Tis said to loosen the tongue and sharpen the wit."
+    raw actions:  [{"command": "Talk", "target": "Lydia"}]
+    kept by extractor: ['Talk(Lydia)']
+    dials:        Confidence=Average, Mood=Happy
+
+  Saadia (82 tokens, 2.1 s):
+    says:         "A request for music! I shall serve a mug of mead to the Dragonborn, and let Mikael's lute fill the air with tales of old. Stay a while, traveler, and warm your bones by the fire."
+    raw actions:  []
+    kept by extractor: -
+    dials:        Confidence=Average, Mood=Happy, Assistance=Friends and allies

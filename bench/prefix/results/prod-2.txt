@@ -1,0 +1,24 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 16662.04it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+=== W0 wake as built: spoke 3/20 | acts at the player 0 | lines that address or name him 2 | did not fire 0
+    Lydia   'I shall remain here until you return, my lord.' [('WaitHere', '')]
+    Mikael  'Another one vanishes into the snow.' [('PlaySong', 'The Dragonborn Comes')]
+    Mikael  'Well, the Dragonborn has fled the warmth.' [('PlaySong', 'Lute')]
+
+=== W1 wake + carry on: spoke 4/20 | acts at the player 1 | lines that address or name him 2 | did not fire 0
+    tail: ...For each agent listed, produce a response appropriate to their tier and current situation. Right now: The player has left The Bannered Mare. Carry on with your Skyrim life. Not present: Ken has left The Bannered Mare and cannot see or hear you. Return only valid JSON matching the response format.
+    Hulda   "Well, he's gone." [('Relax', '')]
+    Hulda   'Well, off they go.' [('Relax', '')]
+    Saadia  'Safe travels, my lord.' [('Relax', '')]
+    Saadia  'No need to shout yourself hoarse, Ken.' [('Relax', '')]
+
+=== S0 later, as built: spoke 1/20 | acts at the player 0 | lines that address or name him 1 | did not fire 0
+    Lydia   'Master Ken has departed.' [('WaitHere', '')]
+
+=== S1 later, sentence + carry on: spoke 2/20 | acts at the player 0 | lines that address or name him 0 | did not fire 0
+    tail: ... agent listed, produce a response appropriate to their tier and current situation. Right now: nothing has just happened. Not present: Ken has left The Bannered Mare and cannot see or hear you. Carry on with your Skyrim life. You are not on a task. Return only valid JSON matching the response format.
+    Lydia   'I shall stand by the door and keep watch.' [('WaitHere', ''), ('LookAt', 'door')]
+    Mikael  "The road is long and the ale is cold, but a bard's heart remains warm for those who listen." [('PlaySong', 'The Dragonborn Comes')]

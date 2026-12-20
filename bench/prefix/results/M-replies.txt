@@ -1,0 +1,100 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+identity clauses loaded for: ['Adrianne Avenicci', 'Belethor', 'Hulda', 'Lydia', 'Mikael', 'Saadia', 'Ysolda']
+  example (Adrianne Avenicci): {"name": "Adrianne Avenicci", "race": "Imperial", "gender": "female", "occupation": "Blacksmith", "origin": "Whiterun", "traits": ["hardworking", "ambitious", "loyal", "patriotic", "cautious"], "tone": "friendly and professional", "desire": "become as good a blacksmith as Eorlund Gray-Mane", "values
+
+====================================================================================================
+1. PLAYER: "Where can I buy a good bow?"
+  scene: Whiterun Market | present: Lydia, Belethor, Ysolda, Adrianne Avenicci | addressee: nobody in particular
+
+  Lydia (tier 0, 109 tokens, 5.4 s, finish=stop):
+    says:    'If you seek a fine bow, my lord, Ysolda at the market square often has one in stock. Or you might ask Adrianne Avenicci at the forge; she can craft one to your exact specifications if you have the materials.'
+    dials:   Confidence=Average, Mood=Neutral
+    acts:    ['LookAt(Ysolda)', 'LookAt(Adrianne Avenicci)']
+    memory:  -
+    feeling: -
+
+  Belethor (tier 1, 96 tokens, 2.5 s, finish=stop):
+    says:    "A bow, you say? Why not come to my shop, the Skyborn Refuge? I've got a fine selection of bows, and my prices are... reasonable. Unlike some other merchants in this town who charge for the air you breathe."
+    dials:   Confidence=Average, Mood=Happy, Assistance=Allies
+    acts:    ['Talk']
+    memory:  -
+    feeling: -
+
+  Ysolda (tier 1, 139 tokens, 3.4 s, finish=stop):
+    says:    "You'll want to talk to Adrianne Avenicci at the Skyforge. She's the best smith in Whiterun and can craft or repair any bow you need."
+    dials:   Mood=Happy
+    acts:    -
+    memory:  -
+    feeling: updated (15-axis vector)
+
+  Adrianne Avenicci (tier 2, 83 tokens, 2.1 s, finish=stop):
+    says:    "You want a bow? I forge steel and iron, not archery gear. You'll need to ask Ysolda in the shop across the way, or visit the Black-Briar Lodge in Riften if you're feeling fancy."
+    dials:   Confidence=Average, Mood=Happy
+    acts:    -
+    memory:  -
+    feeling: -
+
+====================================================================================================
+2. PLAYER: "How's the hunting around here?"
+  scene: Whiterun Market | present: Lydia, Belethor, Ysolda, Adrianne Avenicci | addressee: nobody in particular
+
+  Lydia (tier 0, 185 tokens, 4.3 s, finish=stop):
+    says:    "I've seen plenty of deer and elk near the fields, but the wolves are bold this season. If you're hunting, keep your eyes open, especially near the treeline."
+    dials:   Aggression=Aggressive, Confidence=Average, Morality=No crime, Mood=Neutral, Assistance=Friends and allies
+    acts:    ['LookAt(Player)']
+    memory:  ['Player is interested in local hunting grounds and wildlife.']
+    feeling: updated (15-axis vector)
+
+  Belethor (tier 1, 159 tokens, 3.7 s, finish=stop):
+    says:    "Hunting? You're asking me, the man who makes his living selling things people find or buy? I suppose the wolves are still hungry, and the deer still have legs. If you're looking for furs, Ysolda's stall is right there, and she's got a smile wider than her greed. But if you want to talk business, I've got wolf pelts in the back that need a buyer. Or maybe you just want to hear me complain about the cold? Because I can do that all day."
+    dials:   Confidence=Average, Mood=Happy, Assistance=Allies
+    acts:    ['LookAt(Player)', 'Talk']
+    memory:  -
+    feeling: -
+
+  Ysolda (tier 1, 250 tokens, 5.6 s, finish=stop):
+    says:    "Hunting? It's getting harder. The frostbite spiders are pushing down from the hills, and the draugr in the nearby barrows won't stay buried. I've been sticking to the lower valleys near the river, but even there, you hear the dragons sometimes. You looking to trade pelts, stranger?"
+    dials:   Confidence=Average, Mood=Happy
+    acts:    ['LookAt(Player)']
+    memory:  ['Player inquired about local hunting conditions, showing interest in the dangers of the region.']
+    feeling: updated (15-axis vector)
+
+  Adrianne Avenicci (tier 2, 80 tokens, 2.0 s, finish=stop):
+    says:    "Hunting's steady, though the roads are getting more dangerous with all the dragon rumors. You'd be better off buying a bow from Ysolda over there. I only work with the metal."
+    dials:   Confidence=Average, Mood=Neutral, Assistance=Nobody
+    acts:    -
+    memory:  -
+    feeling: -
+
+====================================================================================================
+3. NO PLAYER PROMPT: the player walks into the Bannered Mare, Lydia follows
+  scene: The Bannered Mare | present: Lydia, Hulda, Mikael, Saadia
+
+  Lydia (tier 0, 194 tokens, 4.7 s, finish=stop):
+    says:    'The Bannered Mare. A good place to rest after a long day in the market. I remain at your side, Dragonborn. Shall we find a table, or do you have business with the innkeeper?'
+    dials:   Aggression=Unaggressive, Confidence=Average, Morality=No crime, Mood=Happy, Assistance=Allies
+    acts:    ['ComeCloser(player)']
+    memory:  ['Entered the Bannered Mare with the Dragonborn after market activities.']
+    feeling: updated (15-axis vector)
+
+  Hulda (tier 1, 251 tokens, 5.6 s, finish=stop):
+    says:    "Welcome to the Bannered Mare! We've got a fire going and the mead is cold. What can I get for you and your companion?"
+    dials:   Confidence=Average, Mood=Happy
+    acts:    ['Talk']
+    memory:  -
+    feeling: updated (15-axis vector)
+
+  Mikael (tier 1, 309 tokens, 6.8 s, finish=stop):
+    says:    'Ah, the Dragonborn graces us with their presence! Or perhaps it is just a traveler seeking warmth from the chill of the wilds. Either way, a round of applause for arriving safely! I am Mikael, and I shall serenade you with tales of heroes bold and ladies fair. Sit, stay, and let the music soothe your soul.'
+    dials:   Confidence=Average, Mood=Happy, Assistance=Allies
+    acts:    ['Talk']
+    memory:  ['The player has entered the Bannered Mare, drawing attention from the crowd.']
+    feeling: updated (15-axis vector)
+
+  Saadia (tier 2, 51 tokens, 1.5 s, finish=stop):
+    says:    "Evening. The usual crowd gathering for the evening's entertainment. Can I get you something to drink?"
+    dials:   Confidence=Average, Mood=Happy
+    acts:    -
+    memory:  -
+    feeling: -

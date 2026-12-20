@@ -1,0 +1,68 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Dropped disallowed action for Mikael: SheatheWeapon (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: Attack -> Bandit (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: Attack -> Bear (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: Attack (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: AttackHunt -> Bear (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Single response entry does not name 'Hulda'; using it positionally
+Single response entry does not name 'Hulda'; using it positionally
+Dropped disallowed action for Hulda: SheatheWeapon (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, Relax, SetCurrentTask, Talk, WaitHere)
+identity kernels loaded: ['Hulda', 'Lydia', 'Mikael', 'Saadia']
+
+############ P: PLAYER TURNS (spoke | acted at the player | about the player's line | about the news | both) ############
+  P1 order to Hulda              A: addressee spoke 8/8, about the order 7/8 | bystanders spoke 6/24
+  P1 order to Hulda              C: addressee spoke 8/8, about the order 5/8 | bystanders spoke 7/24
+  P2a room question + bear       A: 32 replies, spoke 31 | at player 21 | answers the line 30 | reacts to the news 7 | both 6
+  P2a room question + bear       C: 32 replies, spoke 29 | at player 18 | answers the line 23 | reacts to the news 15 | both 8
+  P2b room question + Belethor   A: 32 replies, spoke 32 | at player 20 | answers the line 26 | reacts to the news 0 | both 0
+  P2b room question + Belethor   C: 32 replies, spoke 31 | at player 22 | answers the line 23 | reacts to the news 2 | both 2
+
+############ L: FIVE WAKES (replies that address each item by speech or action; 32 per arm) ############
+  A current                        spoke 13/32 | at player 5 | danger addressed 14 | items per reply 0.75 | bear 6, belethor 1, mikael 0, fight 9, left 8
+  C tail, all five, oldest first   spoke 18/32 | at player 2 | danger addressed 22 | items per reply 0.72 | bear 18, belethor 0, mikael 0, fight 4, left 1
+  T tail, triage                   spoke 14/32 | at player 2 | danger addressed 30 | items per reply 1.12 | bear 27, belethor 0, mikael 2, fight 5, left 2
+
+############ K: CONTINUITY (Hulda, 16 replies per arm) ############
+  K1 promise kept?             A current          spoke 13/16 | at player 14 | honours it 8
+        "I've got the key right here, Ken."  ['LookAt(Ken)']
+        "Key's waiting for you by the fire, Ken."  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)', 'Talk(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+  K1 promise kept?             C tail: right now  spoke 13/16 | at player 16 | honours it 0
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+  K1 promise kept?             D tail: digest     spoke 9/16 | at player 15 | honours it 1
+        'Welcome back, Ken.'  ['LookAt(player)']
+        'Aye, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+  K2 repeat the greeting?      A current          spoke 16/16 | at player 16 | greets or repeats 16
+        'Evening, Ken.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+  K2 repeat the greeting?      C tail: right now  spoke 8/16 | at player 13 | greets or repeats 8
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  []
+        'Evening, Ken.'  ['LookAt(Ken)']
+  K2 repeat the greeting?      D tail: digest     spoke 1/16 | at player 8 | greets or repeats 1
+        'Welcome back, Ken.'  []
+  K3 carry on with the task?   A current          spoke 12/16 | at player 9 | honours it 9 | greets or repeats 4
+        'Coming right up, Mikael.'  ['LookAt(Ken)']
+        "I'll have those drinks to you in a moment, Mikael."  ['LookAt(Ken)']
+        "That'll be two septims, Mikael."  ['SetCurrentTask(Serving drinks to Mikael)']
+        'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+  K3 carry on with the task?   C tail: right now  spoke 8/16 | at player 10 | honours it 11 | greets or repeats 2
+        "Mikael's round is poured."  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+        "Mikael's drink is on its way."  ['LookAt(Ken)']
+        'Just the one, Mikael.'  ['SetCurrentTask(Serving drinks to Mikael)']
+  K3 carry on with the task?   D tail: digest     spoke 5/16 | at player 3 | honours it 12 | greets or repeats 0
+        'Here you go, Mikael.'  ['Talk(Mikael)']
+        'There you go, Mikael.'  ['Talk(Mikael)']
+        'Mikael, your ale.'  ['Talk(Mikael)', 'Talk(Ken)']
+        'Here you go, Mikael.'  ['Talk(Mikael)']

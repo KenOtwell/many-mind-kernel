@@ -1,0 +1,6 @@
+profile: qwen36-35b-a3b | strict_alternation: False | max_tokens: 1024
+Lydia      292 tokens  10.2 s finish=stop thinking_text=False strict=strict utterance=True dials=True logprobs=True cached=0
+Belethor   132 tokens   3.7 s finish=stop thinking_text=False strict=strict utterance=True dials=True logprobs=True cached=2909
+Ysolda      94 tokens   2.5 s finish=stop thinking_text=False strict=strict utterance=True dials=True logprobs=True cached=3338
+Heimskr     88 tokens   2.3 s finish=stop thinking_text=False strict=strict utterance=True dials=True logprobs=True cached=3338
+sample utterance (Lydia): I'm not going anywhere, my lord. I'll stand between you and any trouble until you return.

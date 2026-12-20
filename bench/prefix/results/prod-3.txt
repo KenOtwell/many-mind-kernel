@@ -1,0 +1,20 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 18385.89it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+=== V0 wake : spoke 2/20 | at player 2 | speaks to or looks at another NPC 0
+      Lydia   'I shall take up a post at the door.' [('LookAt', 'door'), ('WaitHere', '')]
+      Lydia   'Master Ken has departed.' [('WaitHere', '')]
+=== V0 later: spoke 1/20 | at player 0 | speaks to or looks at another NPC 0
+      Hulda   'Well, that was quick.' []
+=== V1 wake : spoke 4/20 | at player 0 | speaks to or looks at another NPC 1
+=== V1 later: spoke 0/20 | at player 0 | speaks to or looks at another NPC 1
+=== V2 wake : spoke 2/20 | at player 0 | speaks to or looks at another NPC 0
+=== V2 later: spoke 1/20 | at player 0 | speaks to or looks at another NPC 0
+      Hulda   "Shame he didn't stick around for a mug." []
+=== V3 wake : spoke 2/20 | at player 0 | speaks to or looks at another NPC 0
+=== V3 later: spoke 3/20 | at player 0 | speaks to or looks at another NPC 0
+      Lydia   'My lord?' [('FreeRoam', '')]
+      Hulda   'Business is slow today.' [('Relax', '')]
+      Mikael  "Well, the Dragonborn's gone, but the fire's still warm." [('PlaySong', 'Lute')]
+tail V3 later: ...ation. Right now: nothing has just happened. Not present: Ken has left The Bannered Mare and cannot see or hear you. You are not on a task. Speaking to the NPCs here is welcome. Return only valid JSON matching the response format.

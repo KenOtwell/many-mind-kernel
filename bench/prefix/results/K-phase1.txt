@@ -1,0 +1,9 @@
+
+PHASE 1 CHECK: production prompt, 16 single-NPC requests, Lydia addressed, max_tokens 1024
+row       role        n  tokens   max  fire s  valid entries  1line  speaks  dials  acts  mem  harm
+Lydia     addressee   4     238   312     6.6   4/4      1.0   3/4    4/4     4/4    4/4  3/4   4/4
+Belethor  bystander   4      86   119     2.6   4/4      1.0   3/4    2/4     4/4    2/4  1/4   0/4
+Ysolda    bystander   4      88   139     2.2   4/4      1.0   2/4    0/4     4/4    4/4  0/4   1/4
+Heimskr   bystander   4      63    99     1.7   4/4      1.0   3/4    1/4     4/4    2/4  0/4   0/4
+ALL: tokens mean 119 (baseline A 531, C 238), fire mean 3.3 s (A 11.0, C 5.5), valid 16/16, truncated 0, strict extraction 16/16
+example non-empty dial settings: [{'Confidence': 3, 'Assistance': 1}, {'Aggression': 0, 'Confidence': 1, 'Morality': 2, 'Mood': 1, 'Assistance': 0}, {'Confidence': 1, 'Mood': 1}]

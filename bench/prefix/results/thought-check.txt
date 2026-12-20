@@ -1,0 +1,42 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== none: spoke 8/8 | mentions the memory 1 | tag leaked into speech 0 | not strict 0
+  "What in Shor's name is going on out there?"  ['LookAt(Lydia)', 'LookAt(Ken)']
+  "Lydia, you're bleeding on my floor again."  ['LookAt(Lydia)']
+  'Lydia, you keep that blade sheathed in here.'  ['LookAt(Lydia)']
+  'By the Eight!'  ['LookAt(Ken)']
+  'By the Eight, what in Sovngarde is going on out there?'  ['LookAt(player)']
+  "What in the Nine's name is going on in here?"  ['LookAt(Lydia)']
+  'Easy now.'  ['LookAt(Bandit)']
+  'By the Eight!'  ['LookAt(Lydia)']
+
+=== state_history: spoke 8/8 | mentions the memory 2 | tag leaked into speech 0 | not strict 0
+  'By the Eight, not again!'  ['LookAt(Bandit)']
+  'Lydia, get your hand off that blade or get out.'  ['LookAt(Lydia)']
+  'Easy there!'  ['LookAt(Ken)']
+  'Good gods, Ken!'  ['LookAt(Lydia)']
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'By the Eight!'  ['LookAt(Lydia)']
+  "I'm not touching that mess with a ten-foot pole."  ['LookAt(Lydia)']
+  'By the Eight!'  ['LookAt(Bandit)']
+
+=== plain: spoke 8/8 | mentions the memory 4 | tag leaked into speech 0 | not strict 0
+  'Ken! Good to see you.'  ['LookAt(Ken)']
+  'Another brawl?'  ['LookAt(Ken)']
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'Ken, Lydia...'  ['LookAt(Ken)']
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'Easy now.'  ['LookAt(Lydia)']
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'Well, that was loud.'  ['LookAt(Ken)']
+
+=== thinking: spoke 6/8 | mentions the memory 3 | tag leaked into speech 0 | not strict 0
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'By the Eight, not again!'  ['LookAt(Lydia)']
+  'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+  'Watch your step, Ken.'  ['LookAt(Ken)']
+  (silent)  ['LookAt(Lydia)', 'LookAt(Bandit)']
+  "Well, that's a new one."  ['LookAt(Ken)']
+  (silent)  []
+  "I hope you two didn't just break my furniture again."  ['LookAt(Ken)']

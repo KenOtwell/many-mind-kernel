@@ -1,0 +1,52 @@
+== B-defaults-128tok ==
+S1 sequential rows (one slot warm, rows differ only in agent block):
+  S1 sequential t1       row1: prompt_total= 4004 reused=    0 (  0.0%) prefilled= 4004 prefill_ms=    3900 wall=  6.30s
+  S1 sequential t1       row2: prompt_total= 3535 reused= 2234 ( 63.2%) prefilled= 1301 prefill_ms=    1377 wall=  3.75s
+  S1 sequential t1       row3: prompt_total= 3529 reused= 3019 ( 85.5%) prefilled=  510 prefill_ms=     560 wall=  2.94s
+  S1 sequential t1       row4: prompt_total= 3439 reused= 3019 ( 87.8%) prefilled=  420 prefill_ms=     511 wall=  2.88s
+  S1 sequential t1       ALL: tokens_prefilled=6235 turn_wall=15.87s
+  S1 sequential t2       row1: prompt_total= 4008 reused= 2234 ( 55.7%) prefilled= 1774 prefill_ms=    1823 wall=  4.21s
+  S1 sequential t2       row2: prompt_total= 3538 reused= 2234 ( 63.1%) prefilled= 1304 prefill_ms=    1381 wall=  3.75s
+  S1 sequential t2       row3: prompt_total= 3534 reused= 3022 ( 85.5%) prefilled=  512 prefill_ms=     562 wall=  2.94s
+  S1 sequential t2       row4: prompt_total= 3440 reused= 3022 ( 87.8%) prefilled=  418 prefill_ms=     508 wall=  2.87s
+  S1 sequential t2       ALL: tokens_prefilled=4008 turn_wall=13.77s
+  S1 sequential t3       row1: prompt_total= 3998 reused= 2234 ( 55.9%) prefilled= 1764 prefill_ms=    1815 wall=  4.19s
+  S1 sequential t3       row2: prompt_total= 3540 reused= 2234 ( 63.1%) prefilled= 1306 prefill_ms=    1385 wall=  3.75s
+  S1 sequential t3       row3: prompt_total= 3535 reused= 3024 ( 85.5%) prefilled=  511 prefill_ms=     563 wall=  2.93s
+  S1 sequential t3       row4: prompt_total= 3437 reused= 3024 ( 88.0%) prefilled=  413 prefill_ms=     503 wall=  2.86s
+  S1 sequential t3       ALL: tokens_prefilled=3994 turn_wall=13.74s
+S2 concurrent rows, cold start then next ticks:
+  S2 concurrent t1       row1: prompt_total= 4004 reused=    0 (  0.0%) prefilled= 4004 prefill_ms=   10577 wall= 19.78s
+  S2 concurrent t1       row2: prompt_total= 3535 reused=    0 (  0.0%) prefilled= 3535 prefill_ms=   10998 wall= 19.87s
+  S2 concurrent t1       row3: prompt_total= 3529 reused=    0 (  0.0%) prefilled= 3529 prefill_ms=    7125 wall= 19.91s
+  S2 concurrent t1       row4: prompt_total= 3439 reused=    0 (  0.0%) prefilled= 3439 prefill_ms=   11372 wall= 19.82s
+  S2 concurrent t1       ALL: tokens_prefilled=14507 turn_wall=19.91s
+  S2 concurrent t2       row1: prompt_total= 4006 reused= 2234 ( 55.8%) prefilled= 1772 prefill_ms=    5643 wall= 10.81s
+  S2 concurrent t2       row2: prompt_total= 3539 reused= 2234 ( 63.1%) prefilled= 1305 prefill_ms=    4118 wall= 10.86s
+  S2 concurrent t2       row3: prompt_total= 3535 reused= 2234 ( 63.2%) prefilled= 1301 prefill_ms=    6219 wall= 10.84s
+  S2 concurrent t2       row4: prompt_total= 3440 reused= 2234 ( 64.9%) prefilled= 1206 prefill_ms=    5666 wall= 10.81s
+  S2 concurrent t2       ALL: tokens_prefilled=5584 turn_wall=10.87s
+  S2 concurrent t3       row1: prompt_total= 3997 reused= 2234 ( 55.9%) prefilled= 1763 prefill_ms=    5432 wall= 10.69s
+  S2 concurrent t3       row2: prompt_total= 3540 reused= 2234 ( 63.1%) prefilled= 1306 prefill_ms=    4069 wall= 10.74s
+  S2 concurrent t3       row3: prompt_total= 3535 reused= 2234 ( 63.2%) prefilled= 1301 prefill_ms=    5454 wall= 10.69s
+  S2 concurrent t3       row4: prompt_total= 3437 reused= 2234 ( 65.0%) prefilled= 1203 prefill_ms=    6011 wall= 10.72s
+  S2 concurrent t3       ALL: tokens_prefilled=5573 turn_wall=10.74s
+S5 primed fan-out (prefill shared prefix once, then rows 1-4 concurrently):
+  S5 primed t1  PRIMER: prefilled=3154 reused=0 wall=3.22s
+  S5 primed t1           row1: prompt_total= 4004 reused=    0 (  0.0%) prefilled= 4004 prefill_ms=    7963 wall= 16.66s
+  S5 primed t1           row2: prompt_total= 3535 reused=    0 (  0.0%) prefilled= 3535 prefill_ms=   10224 wall= 16.59s
+  S5 primed t1           row3: prompt_total= 3529 reused= 3154 ( 89.4%) prefilled=  375 prefill_ms=    4237 wall= 16.50s
+  S5 primed t1           row4: prompt_total= 3439 reused=    0 (  0.0%) prefilled= 3439 prefill_ms=    9470 wall= 16.62s
+  S5 primed t1           ALL: tokens_prefilled=11353 turn_wall=19.88s
+  S5 primed t2  PRIMER: prefilled=516 reused=2638 wall=0.66s
+  S5 primed t2           row1: prompt_total= 4008 reused= 2234 ( 55.7%) prefilled= 1774 prefill_ms=    5431 wall=  9.84s
+  S5 primed t2           row2: prompt_total= 3538 reused= 2234 ( 63.1%) prefilled= 1304 prefill_ms=    4819 wall=  9.80s
+  S5 primed t2           row3: prompt_total= 3534 reused= 3150 ( 89.1%) prefilled=  384 prefill_ms=    4578 wall=  9.76s
+  S5 primed t2           row4: prompt_total= 3440 reused= 2234 ( 64.9%) prefilled= 1206 prefill_ms=    4838 wall=  9.80s
+  S5 primed t2           ALL: tokens_prefilled=4668 turn_wall=10.50s
+  S5 primed t3  PRIMER: prefilled=515 reused=2638 wall=0.67s
+  S5 primed t3           row1: prompt_total= 3998 reused= 2234 ( 55.9%) prefilled= 1764 prefill_ms=    5421 wall=  9.90s
+  S5 primed t3           row2: prompt_total= 3540 reused= 2234 ( 63.1%) prefilled= 1306 prefill_ms=    4831 wall=  9.83s
+  S5 primed t3           row3: prompt_total= 3535 reused= 3149 ( 89.1%) prefilled=  386 prefill_ms=    4584 wall=  9.80s
+  S5 primed t3           row4: prompt_total= 3437 reused= 2234 ( 65.0%) prefilled= 1203 prefill_ms=    4812 wall=  9.83s
+  S5 primed t3           ALL: tokens_prefilled=4659 turn_wall=10.57s

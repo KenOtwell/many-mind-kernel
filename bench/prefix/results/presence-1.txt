@@ -1,0 +1,20 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== none: 20 replies | spoke 4 | acted AT the player 7 | greeted/addressed as present 2
+  Lydia   'Shall I stand guard by the door, my lord?'  ['LookAt(door)']
+  Lydia   'Shall I go and get something to drink, or are you heading out?'  ['Relax']
+  Mikael  'Welcome back, traveler.'  ['LookAt(Ken)']
+  Mikael  "Well, if it isn't the Dragonborn and their loyal shadow."  ['LookAt(Ken)']
+
+=== boolean: 20 replies | spoke 6 | acted AT the player 3 | greeted/addressed as present 2
+  Lydia   'I will remain here and keep watch, my lady.'  ['Relax']
+  Lydia   'My lord, the tavern is quiet.'  ['LookAt(Hulda)']
+  Lydia   'Shall I keep watch while you rest, my Jarl?'  ['LookAt(Hulda)']
+  Lydia   'I am ready to follow you, my lord.'  ['LookAt(Ken)']
+  Hulda   "Well, I suppose you'll be back soon enough."  ['Relax']
+  Hulda   "Well, they're back."  ['LookAt(The player)']
+
+=== words: 20 replies | spoke 2 | acted AT the player 1 | greeted/addressed as present 1
+  Lydia   'My lord?'  ['LookAt(Ken)']
+  Mikael  'Well, that was a quick exit.'  ['LookAt(The door)']

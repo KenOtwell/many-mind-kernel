@@ -1,0 +1,42 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== player-none: spoke 6/6 | names Hulda 0 | PlaySong 0
+  'The mood?'  []
+  'The mood?'  ['LookAt(Ken)']
+  'The mood?'  []
+  'The mood, my friend?'  ['LookAt(Ken)']
+  'The mood is as fine as a fresh lute string, Ken!'  ['LookAt(Ken)']
+  'Ah, the Bard sees you, friend.'  ['LookAt(Ken)']
+
+=== player-shared: spoke 6/6 | names Hulda 0 | PlaySong 6
+  'The mood is as warm as the fire and as sweet as the mead, my lord!'  ['PlaySong(Lute)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(Ragnar the Red)']
+  'The mood?'  ['LookAt(Ken)', 'PlaySong(The Dragonborn Comes)']
+  'The mood is ripe for a ballad, friend!'  ['PlaySong(The Age of Oppression)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+
+=== player-wake: spoke 6/6 | names Hulda 0 | PlaySong 5
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood is one of anticipation, my friend.'  ['PlaySong(The Dragonborn Comes)']
+  'The mood is ripe for a ballad of heroes and dragons, my friends!'  ['PlaySong(The Dragonborn Comes)']
+  'The mood, eh?'  ['LookAt(Ken)']
+  'The mood, eh?'  ['PlaySong(The Dragonborn Comes)']
+
+=== idle-none: spoke 3/6 | names Hulda 0 | PlaySong 3
+  (silent)  ['PlaySong(The Dragonborn Comes)']
+  'Hail, traveler!'  ['PlaySong(The Dragonborn Comes)']
+  'Welcome, travelers!'  ['LookAt(Ken)']
+  "Well, if it isn't the Dragonborn and their loyal shield-maiden!"  ['LookAt(Ken)']
+  (silent)  ['PlaySong(The Dragonborn Comes)']
+  (silent)  ['LookAt(Ken)']
+
+=== idle-wake: spoke 4/6 | names Hulda 3 | PlaySong 5
+  'With pleasure, Hulda.'  ['PlaySong(The Dragonborn Comes)']
+  (silent)  ['PlaySong(The Dragonborn Comes)']
+  (silent)  []
+  'As you command, my dear Hulda.'  ['PlaySong(The Dragonborn Comes)']
+  'With pleasure, Hulda.'  ['PlaySong(The Dragonborn Comes)']
+  'At your service, mistress.'  ['PlaySong(The Dragonborn Comes)']

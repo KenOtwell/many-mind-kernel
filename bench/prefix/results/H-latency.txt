@@ -1,0 +1,39 @@
+
+PART 1: real output length (completion tokens), JSON mode, natural stop, max 1024
+regime  row       tier role              n tok mean   min   max  valid  speaks utt first actions trunc
+prod    Lydia     T0   addressee         6      894   706  1024   5/6    5/6      0/6        1.5     1
+prod    Belethor  T1   group_addressed   6      628   206  1024   5/6    4/6      1/6        0.8     1
+prod    Ysolda    T1   group_addressed   6      464   140   858   6/6    6/6      0/6        1.5     0
+prod    Heimskr   T2   group_addressed   6      572   158  1024   5/6    5/6      0/6        0.7     1
+forced  Lydia     T0   addressee         6      963   749  1024   4/6    4/6      0/6        1.2     2
+forced  Belethor  T1   bystander         6      496   148  1024   5/6    2/6      0/6        1.5     1
+forced  Ysolda    T1   bystander         6      235   104   358   6/6    2/6      1/6        1.3     0
+forced  Heimskr   T2   bystander         6      656   366  1024   4/6    3/6      0/6        0.5     2
+example key order (Lydia): ['agent_id', 'tier', 'utterance', 'actor_value_deltas', 'actions', 'updated_harmonics', 'new_memories']
+
+running stagger variants...
+  concurrent      rep0 t2: addressee first=4.7s done=17.7s | bystanders first=[4.6, 4.6, 4.6] done=[9.2, 10.2, 13.8] | tokens=[512, 131, 164, 309]
+  concurrent      rep0 t3: addressee first=4.6s done=18.7s | bystanders first=[4.6, 4.6, 4.6] done=[9.3, 9.3, 18.7] | tokens=[512, 137, 135, 512]
+  concurrent      rep0 t4: addressee first=4.6s done=17.5s | bystanders first=[4.5, 4.5, 4.5] done=[9.1, 9.5, 13.5] | tokens=[512, 131, 143, 299]
+  first_token     rep0 t2: addressee first=1.6s done=21.1s | bystanders first=[4.6, 4.6, 4.6] done=[17.1, 16.3, 21.2] | tokens=[512, 356, 330, 512]
+  first_token     rep0 t3: addressee first=1.6s done=20.2s | bystanders first=[4.6, 4.6, 4.6] done=[11.0, 16.5, 20.3] | tokens=[512, 182, 364, 512]
+  first_token     rep0 t4: addressee first=1.6s done=19.0s | bystanders first=[4.6, 4.6, 4.6] done=[10.5, 10.2, 19.1] | tokens=[512, 170, 161, 512]
+  addressee_done  rep0 t2: addressee first=1.6s done=11.2s | bystanders first=[14.4, 14.5, 14.5] done=[26.1, 17.8, 21.1] | tokens=[512, 512, 116, 244]
+  addressee_done  rep0 t3: addressee first=1.5s done=11.1s | bystanders first=[14.3, 14.4, 14.4] done=[27.7, 17.9, 27.7] | tokens=[512, 512, 119, 512]
+  addressee_done  rep0 t4: addressee first=1.6s done=11.1s | bystanders first=[14.0, 14.0, 14.0] done=[17.9, 23.2, 22.5] | tokens=[512, 134, 362, 322]
+  concurrent      rep1 t2: addressee first=4.6s done=19.7s | bystanders first=[4.5, 4.5, 4.5] done=[9.5, 14.6, 19.7] | tokens=[512, 144, 311, 512]
+  concurrent      rep1 t3: addressee first=4.6s done=19.7s | bystanders first=[4.6, 4.6, 4.6] done=[19.7, 15.2, 8.4] | tokens=[512, 512, 335, 110]
+  concurrent      rep1 t4: addressee first=4.6s done=20.8s | bystanders first=[4.6, 4.6, 4.6] done=[20.8, 10.7, 20.8] | tokens=[512, 512, 177, 512]
+  first_token     rep1 t2: addressee first=1.7s done=17.9s | bystanders first=[4.7, 4.7, 4.7] done=[10.8, 14.5, 9.7] | tokens=[512, 179, 327, 144]
+  first_token     rep1 t3: addressee first=1.6s done=20.7s | bystanders first=[4.7, 4.7, 4.7] done=[20.8, 16.3, 15.1] | tokens=[512, 512, 334, 296]
+  first_token     rep1 t4: addressee first=1.6s done=20.9s | bystanders first=[4.6, 4.6, 4.6] done=[21.0, 11.1, 21.0] | tokens=[512, 512, 187, 512]
+  addressee_done  rep1 t2: addressee first=1.6s done=11.2s | bystanders first=[14.1, 14.1, 14.1] done=[22.7, 21.3, 20.1] | tokens=[512, 325, 247, 202]
+  addressee_done  rep1 t3: addressee first=1.5s done=11.1s | bystanders first=[14.0, 14.0, 14.0] done=[18.0, 18.8, 21.0] | tokens=[512, 137, 169, 292]
+  addressee_done  rep1 t4: addressee first=1.6s done=11.1s | bystanders first=[14.3, 14.3, 14.4] done=[28.8, 28.3, 25.0] | tokens=[512, 512, 487, 354]
+
+PART 2: addressee-first launch order (warm ticks; times from the start of the turn)
+variant           n addr 1st tok  addr done  byst 1st tok  byst done (mean)  all done
+concurrent        6         4.6s      19.0s          4.6s             13.4s     19.0s
+first_token       6         1.6s      20.0s          4.6s             15.7s     20.0s
+addressee_done    6         1.6s      11.1s         14.2s             22.5s     24.9s
+addressee tokens (mean): 512  bystander tokens (mean): 310

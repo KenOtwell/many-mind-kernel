@@ -1,0 +1,197 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+kernels loaded for: ['Hulda', 'Lydia', 'Mikael', 'Saadia']
+
+====================================================================================================
+1. "Mikael, play us something." | addressee: Mikael
+
+  Lydia (tier 0, 40 tokens, 4.1 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Mikael)']
+    kept:    ['LookAt(Mikael)']   dropped by whitelist: 0
+
+  Hulda (tier 1, 84 tokens, 2.2 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Mikael)']
+    kept:    ['LookAt(Mikael)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 145 tokens, 3.5 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    addressee, sentences written: 3
+    says:    "A fine request, friend! For such a charming face, I shall sing of the Dragonborn's rise. Let the strings sing of glory!"
+    tried:   ['PlaySong(The Dragonborn Comes)']
+    kept:    ['PlaySong(The Dragonborn Comes)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 207 tokens, 4.6 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 2 (cut to one sentence)
+    says:    'Oh, wonderful.'
+    tried:   -
+    kept:    -   dropped by whitelist: 0
+
+====================================================================================================
+2. "Hulda, could you sing us a song?" (not a performer) | addressee: Hulda
+
+  Lydia (tier 0, 284 tokens, 6.2 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    bystander, sentences written: 2 (cut to one sentence)
+    says:    'A song to warm the blood.'
+    tried:   ['LookAt(Hulda)']
+    kept:    ['LookAt(Hulda)']   dropped by whitelist: 0
+
+  Hulda (tier 1, 159 tokens, 3.7 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    addressee, sentences written: 5
+    says:    "Sing? You want me to sing? I run a tavern, not a bardic college, friend. Mikael's over there with his lute and his pretty voice; let him handle the entertainment while I keep the taps running and the ale cold. Now, what can I get you?"
+    tried:   ['LookAt(Mikael)']
+    kept:    ['LookAt(Mikael)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 215 tokens, 4.9 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    bystander, sentences written: 6 (cut to one sentence)
+    says:    'Hulda? Sing?'
+    tried:   ['LookAt(Lydia)']
+    kept:    ['LookAt(Lydia)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 44 tokens, 1.3 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Hulda)']
+    kept:    ['LookAt(Hulda)']   dropped by whitelist: 0
+
+====================================================================================================
+3. "Lydia, wait here until I come back." | addressee: Lydia
+
+  Lydia (tier 0, 46 tokens, 1.4 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    addressee, sentences written: 1
+    says:    'As you wish.'
+    tried:   ['WaitHere']
+    kept:    ['WaitHere']   dropped by whitelist: 0
+
+  Hulda (tier 1, 61 tokens, 1.7 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 2 (cut to one sentence)
+    says:    'Aye, fine place to leave her.'
+    tried:   ['LookAt(Lydia)']
+    kept:    ['LookAt(Lydia)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 51 tokens, 1.6 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(player)', 'PlaySong(The Dragonborn Comes)']
+    kept:    ['LookAt(player)', 'PlaySong(The Dragonborn Comes)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 112 tokens, 2.7 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   -
+    kept:    -   dropped by whitelist: 0
+
+====================================================================================================
+4. "Lydia, you can go about your own business now." | addressee: Lydia
+
+  Lydia (tier 0, 151 tokens, 3.5 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    addressee, sentences written: 2
+    says:    'As you wish, my Lord. I shall remain within shouting distance, should you require my aid.'
+    tried:   ['Relax']
+    kept:    ['Relax']   dropped by whitelist: 0
+
+  Hulda (tier 1, 53 tokens, 1.6 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 2 (cut to one sentence)
+    says:    'Another customer.'
+    tried:   ['LookAt(player)']
+    kept:    ['LookAt(player)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 186 tokens, 4.3 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Lydia)']
+    kept:    ['LookAt(Lydia)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 39 tokens, 1.2 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Lydia)']
+    kept:    ['LookAt(Lydia)']   dropped by whitelist: 0
+
+====================================================================================================
+5. "Everyone, follow me outside." (group) | addressee: nobody in particular
+
+  Lydia (tier 0, 47 tokens, 1.5 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    group, sentences written: 1
+    says:    'As you command, my lord.'
+    tried:   ['Follow(player)']
+    kept:    ['Follow(player)']   dropped by whitelist: 0
+
+  Hulda (tier 1, 74 tokens, 2.0 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    group, sentences written: 2
+    says:    "I can't have my customers stampeding in the snow while the fire's lit. You'll have to take 'em out the back or wait till closing."
+    tried:   ['LookAt(player)']
+    kept:    ['LookAt(player)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 89 tokens, 2.4 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    group, sentences written: 4
+    says:    'Outside? In this cold? My lute strings might freeze, but if you wish to flee the warmth of the hearth and the company of such lovely patrons, I suppose I can follow. Lead on, adventurer.'
+    tried:   ['Follow(player)']
+    kept:    ['Follow(player)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 42 tokens, 1.3 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    group, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(player)']
+    kept:    ['LookAt(player)']   dropped by whitelist: 0
+
+====================================================================================================
+6. "Lydia, there is a bandit by the door. Deal with him!" | addressee: Lydia
+
+  Lydia (tier 0, 63 tokens, 1.8 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'Attack', 'AttackHunt', 'SheatheWeapon']
+    role:    addressee, sentences written: 1
+    says:    'At once, my Dragonborn.'
+    tried:   ['LookAt(bandit)', 'Attack(bandit)']
+    kept:    ['LookAt(bandit)', 'Attack(bandit)']   dropped by whitelist: 0
+
+  Hulda (tier 1, 57 tokens, 1.7 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 2 (cut to one sentence)
+    says:    'Easy now, friend.'
+    tried:   ['LookAt(bandit)']
+    kept:    ['LookAt(bandit)']   dropped by whitelist: 0
+
+  Mikael (tier 1, 121 tokens, 3.0 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask', 'PlaySong', 'StopSong']
+    role:    bystander, sentences written: 2
+    says:    'Hah! Let the shield-maiden handle the brute work while I keep the spirits high with song!'
+    tried:   ['LookAt(the door)']
+    kept:    ['LookAt(the door)']   dropped by whitelist: 0
+
+  Saadia (tier 2, 34 tokens, 1.1 s, finish=stop)
+    offered: ['Talk', 'LookAt', 'EndConversation', 'Relax', 'WaitHere', 'Follow', 'FreeRoam', 'SetCurrentTask']
+    role:    bystander, sentences written: 0
+    says:    (silent)
+    tried:   ['LookAt(Lydia)']
+    kept:    ['LookAt(Lydia)']   dropped by whitelist: 0
+
+====================================================================================================
+replies: 24, attempted commands (before whitelist): 24
+dropped log lines (each reply is expanded twice; only the whitelisted pass can drop): 0
+commands kept, by count: {"Attack": 1, "Follow": 2, "LookAt": 17, "PlaySong": 2, "Relax": 1, "WaitHere": 1}
+addressee: 5 replies, 5 spoke; sentences written: [3, 5, 1, 2, 1]
+bystander: 15 replies, 7 spoke; sentences written: [2, 2, 6, 2, 2, 2, 2]
+group: 4 replies, 3 spoke; sentences written: [1, 2, 4]

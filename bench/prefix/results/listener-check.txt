@@ -1,0 +1,26 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== player-shared: reacted to Hulda's request in 6/6
+  'The mood is electric, my friend!'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['LookAt(Ken)', 'LookAt(Lydia)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+
+=== player-wake: reacted to Hulda's request in 6/6
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Age of Oppression)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['PlaySong(The Dragonborn Comes)']
+  'The mood?'  ['SetCurrentTask(Performing for the crowd)']
+
+=== idle-wake: reacted to Hulda's request in 6/6
+  'Right away, Hulda!'  ['SetCurrentTask(Performing for the tavern crowd)', 'PlaySong(The Dragonborn Comes)']
+  'Right away, Hulda.'  ['PlaySong(The Dragonborn Comes)']
+  'With pleasure, Hulda.'  ['PlaySong(The Age of Oppression)']
+  (silent)  ['PlaySong(The Dragonborn Comes)']
+  'Right away, my lady.'  ['PlaySong(The Dragonborn Comes)']
+  'Aye, right away, Hulda.'  ['PlaySong(The Dragonborn Comes)']

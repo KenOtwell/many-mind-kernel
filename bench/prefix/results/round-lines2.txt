@@ -1,0 +1,26 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== heard Hulda's line: False | spoke 9/10 | mention Hulda or her words 1
+  Mikael  "The mood is as lively as a dragon's roar, friend!"
+  Mikael  'The mood is as fine as a fresh lute string, friend!'
+  Mikael  'The mood?'
+  Mikael  "Mood? It's electric, friend!"
+  Mikael  'The mood?'
+  Saadia  'The mood?'
+  Saadia  'Fine enough, stranger.'
+  Saadia  'Steady as the stones, stranger.'
+  Saadia  (silent)
+  Saadia  "Mood? It's the usual mix of weary travelers and locals trying to forget the cold."
+
+=== heard Hulda's line: True | spoke 10/10 | mention Hulda or her words 0
+  Mikael  "Mood? It's electric, my friend!"
+  Mikael  'The mood?'
+  Mikael  'The mood?'
+  Mikael  'The mood?'
+  Mikael  'The mood is ripe for a new legend, friend.'
+  Saadia  "Mood's steady, stranger."
+  Saadia  "Mood's steady, stranger."
+  Saadia  'Busy night, stranger.'
+  Saadia  'Busy night, but the ale flows and the fire burns.'
+  Saadia  'Quiet enough for my liking, though the air feels heavier than usual.'

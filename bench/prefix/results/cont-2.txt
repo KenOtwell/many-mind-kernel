@@ -1,0 +1,28 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Single response entry does not name 'Hulda'; using it positionally
+identity kernels loaded: ['Hulda', 'Lydia', 'Mikael', 'Saadia']
+  A history only             spoke 10/16 | honours the promise 8 | plain greeting only 1 | at player 15
+        "Room's all set, Ken."  ['LookAt(player)']
+        "The key's on the counter, Ken."  ['LookAt(Ken)']
+        "The key's by the register, Ken."  ['LookAt(Ken)']
+  T + active_task            spoke 10/16 | honours the promise 3 | plain greeting only 2 | at player 15
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        "The key's on the counter, Ken."  ['LookAt(Ken)']
+        'Just put your gear by the door, Ken.'  ['LookAt(Ken)']
+  C2 task + tail right now   spoke 15/16 | honours the promise 0 | plain greeting only 13 | at player 15
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+  D2 task + digest           spoke 5/16 | honours the promise 4 | plain greeting only 0 | at player 15
+        "I'll bring the key up shortly."  ['LookAt(Ken)']
+        "The key's right here, Ken."  ['Talk(Ken)']
+        "I've got the room ready by the hearth just as I said."  ['LookAt(Ken)']
+  P promise named after      spoke 9/16 | honours the promise 5 | plain greeting only 4 | at player 15
+        "Room's ready by the fire, just like I said."  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        "The key's on the counter, Ken."  ['Talk(Ken)']
+  Q promise named before     spoke 10/16 | honours the promise 0 | plain greeting only 10 | at player 16
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Evening, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)', 'LookAt(Lydia)']

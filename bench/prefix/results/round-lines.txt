@@ -1,0 +1,36 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== heard Hulda's line: False | spoke 15/15 | mention Hulda or her words 1
+  Mikael  'The mood?'
+  Mikael  'The mood is lively, friend!'
+  Mikael  'Aye, Ken!'
+  Mikael  'The mood is as bright as a summer day in the Reach, my friend!'
+  Mikael  'The mood is warm, friend, for the fire burns bright and the mead flows cold.'
+  Saadia  "Crowded tonight, isn't it?"
+  Saadia  'You can feel it, stranger.'
+  Saadia  "Mood's fine, stranger."
+  Saadia  "Mood's steady, stranger."
+  Saadia  "Mood? It's quiet, for once."
+  Lydia   'The mood is calm, my Lord.'
+  Lydia   'It is quiet, my lord.'
+  Lydia   'It is quiet enough, my lord.'
+  Lydia   'It is warm enough, my Lord.'
+  Lydia   'It is calm, my Lord.'
+
+=== heard Hulda's line: True | spoke 14/15 | mention Hulda or her words 1
+  Mikael  'The mood?'
+  Mikael  'Fine, Ken, fine!'
+  Mikael  'The mood is as fine as a fresh lute string, my friend!'
+  Mikael  'The mood is lively, my friend!'
+  Mikael  "The mood is as bright as a summer's day in the Reach, my friend, provided you appreciate the finer things in life: a full tankard and a well-tuned string."
+  Saadia  "Mood's steady, traveler."
+  Saadia  (silent)
+  Saadia  "Mood's steady, traveler."
+  Saadia  "Mood? Well, Hulda's got the mead flowing and the bard's voice ain't screeching, so I'd say it's peaceful."
+  Saadia  "Mood's steady, traveler."
+  Lydia   'It is... adequate.'
+  Lydia   'The mood is calm, my lord.'
+  Lydia   'The air is warm, my lord.'
+  Lydia   'The mood is calm, my lord.'
+  Lydia   'The mood is calm, my lord.'

@@ -1,0 +1,29 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+=== none: 20 replies | spoke 9 | acted AT the player 11 | greeted/addressed as present 7
+  Lydia   'The hearth is warm, milord.'  ['LookAt(door)', 'SetCurrentTask(Guard the entrance)']
+  Lydia   'I will remain at your side, my Lord.'  ['LookAt(Hulda)']
+  Lydia   'I am ready for your next command, my Dragonborn.'  ['LookAt(Ken)']
+  Hulda   'Welcome back, Ken.'  []
+  Hulda   'Welcome to the Bannered Mare, friend.'  ['LookAt(Ken)']
+  Hulda   'Welcome back to the Mare, Ken.'  ['LookAt(Ken)']
+  Mikael  'Welcome back, friends.'  ['LookAt(Ken)', 'LookAt(Lydia)']
+  Saadia  'Welcome back to the Mare, Ken.'  []
+  Saadia  'The door is barred, friend.'  ['LookAt(Ken)']
+
+=== boolean: 20 replies | spoke 8 | acted AT the player 8 | greeted/addressed as present 1
+  Lydia   'I am ready for your command, my lord.'  []
+  Lydia   'Shall I go ahead and find a table for us, or do you wish to speak with the innkeeper first?'  ['LookAt(Hulda)']
+  Hulda   "Well, I suppose you'll be wanting another round, then."  ['LookAt(Ken)']
+  Hulda   "Well, they're gone."  ['Relax']
+  Hulda   "I'll keep the fire stoked for you, stranger."  ['LookAt(player)']
+  Mikael  'Well, look who decided to grace us with their presence back at the Mare.'  ['LookAt(Ken)', 'Talk(Ken)']
+  Mikael  'Ah, but the music never stops, even when the audience wanders off to buy cheese wheels.'  ['PlaySong(The Dragonborn Comes)']
+  Mikael  'Well, looks like the Dragonborn has finally decided to grace us with their presence.'  ['LookAt(Ken)']
+
+=== words: 20 replies | spoke 4 | acted AT the player 3 | greeted/addressed as present 0
+  Lydia   'Master Ken?'  ['WaitHere']
+  Lydia   'The Master has departed.'  ['Relax']
+  Lydia   'I shall remain here, milord.'  ['WaitHere']
+  Saadia  "He's gone already."  ['LookAt(empty table)']

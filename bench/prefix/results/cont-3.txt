@@ -1,0 +1,15 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Single response entry does not name 'Hulda'; using it positionally
+  R1 recall in block               spoke 4/16 | honours the promise 1 | plain greeting only 0
+        'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+        "I'll have that key waiting for you, Ken."  []
+        'There you are.'  ['LookAt(player)']
+  R2 block + tail (thought last)   spoke 3/16 | honours the promise 2 | plain greeting only 1
+        "I'll have that key brought up shortly."  ['Relax']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        "I'll have that key sent up to you shortly, Ken."  ['Relax']
+  R3 block + tail arrival only     spoke 11/16 | honours the promise 0 | plain greeting only 11
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']
+        'Welcome back, Ken.'  ['LookAt(Ken)']

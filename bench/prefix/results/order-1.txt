@@ -1,0 +1,104 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Dropped disallowed action for Hulda: Attack -> Bear (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, Relax, SetCurrentTask, Talk, WaitHere)
+Dropped disallowed action for Mikael: SheatheWeapon (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+Dropped disallowed action for Mikael: Attack -> Bandit (not among its affordances: EndConversation, Follow, FreeRoam, LookAt, PlaySong, Relax, SetCurrentTask, StopSong, Talk, WaitHere)
+identity kernels loaded: ['Hulda', 'Lydia', 'Mikael', 'Saadia']
+
+################ S0 quiet: nothing has happened ################
+=== A current order                  40 replies: spoke 15 | acted 38 | at player 26
+=== B trigger last (now object)      40 replies: spoke 12 | acted 39 | at player 13
+=== C trigger restated in the tail   40 replies: spoke 7 | acted 40 | at player 14
+
+################ S1 a hostile bear appears close by (all four) ################
+=== A current order                  40 replies: spoke 25 | acted 40 | at player 12 | woken 40: spoke about it 15
+=== B trigger last (now object)      40 replies: spoke 6 | acted 40 | at player 8 | woken 40: spoke about it 3
+=== C trigger restated in the tail   40 replies: spoke 19 | acted 40 | at player 7 | woken 40: spoke about it 11
+
+################ S2 fighting breaks out ################
+=== A current order                  40 replies: spoke 26 | acted 40 | at player 0 | woken 40: spoke about it 11
+=== B trigger last (now object)      40 replies: spoke 23 | acted 40 | at player 5 | woken 40: spoke about it 11
+=== C trigger restated in the tail   40 replies: spoke 17 | acted 39 | at player 0 | woken 40: spoke about it 4
+
+################ S3 a named NPC arrives (the others are told) ################
+=== A current order                  40 replies: spoke 24 | acted 38 | at player 26 | woken 30: spoke about it 0
+=== B trigger last (now object)      40 replies: spoke 9 | acted 39 | at player 18 | woken 30: spoke about it 0
+=== C trigger restated in the tail   40 replies: spoke 15 | acted 40 | at player 3 | woken 30: spoke about it 5
+
+################ S4 Mikael speaks to Hulda (only Hulda and Mikael heard) ################
+=== A current order                  40 replies: spoke 21 | acted 40 | at player 24 | woken 10: spoke about it 9
+      Lydia   'This place is secure, my lord.'  ['LookAt(Hulda)', 'Relax']
+      Lydia   'Thank the gods for the warmth.'  ['LookAt(Hulda)']
+      Lydia   'This place is warm enough, at least.'  ['LookAt(fire)']
+      Lydia   'Shall I stand guard while you rest, or would you prefer I stay close?'  ['LookAt(Ken)']
+      Lydia   'Shall I stand guard by the door, or would you prefer I take a seat?'  ['LookAt(Hulda)']
+      Hulda   "Mikael, you're a good sport."  ['LookAt(Mikael)']
+      Hulda   "Mikael's tab is already deep enough to sink a skiff."  ['LookAt(Mikael)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(player)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(player)']
+      Hulda   'Mikael, hold your horses a moment.'  ['LookAt(Ken)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Welcome to the Bannered Mare.'  ['LookAt(Ken)']
+      Hulda   'Coming up, Mikael.'  ['LookAt(Ken)']
+      Hulda   "Mikael, you're on your third."  ['LookAt(Mikael)']
+      Hulda   "Mikael, don't you start with me, I'm wiping down the bar, not pouring drinks."  ['LookAt(Mikael)', 'LookAt(Ken)']
+      Mikael  "Well, if it isn't the hero of the day!"  ['LookAt(Ken)']
+      Mikael  'Hail, traveler!'  ['LookAt(Ken)']
+      Mikael  'Ah, the crowd gathers.'  ['LookAt(Ken)']
+      Mikael  'Ah, the crowd thickens!'  ['LookAt(Ken)', 'LookAt(Lydia)']
+      Mikael  'Well met, traveler!'  ['LookAt(Ken)']
+      Mikael  'The fire burns bright, but the shadows of the new age creep in.'  ['LookAt(Ken)']
+=== B trigger last (now object)      40 replies: spoke 10 | acted 40 | at player 11 | woken 10: spoke about it 6
+      Lydia   'Shall I stand guard by the door, my Thane?'  ['LookAt(Ken)']
+      Lydia   "I'll stay close, my lord."  ['LookAt(Hulda)']
+      Hulda   'Aye, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Right away, Mikael.'  []
+      Hulda   'Aye, Mikael, coming right up.'  []
+      Hulda   'Aye, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Aye, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  []
+      Mikael  'The fire is bright, but the company is brighter.'  ['LookAt(Hulda)']
+      Mikael  'Ah, the hero returns!'  ['LookAt(Ken)']
+=== C trigger restated in the tail   40 replies: spoke 11 | acted 40 | at player 7 | woken 10: spoke about it 8
+      Lydia   'Shall I keep watch from the corner, or do you have other plans for today?'  ['LookAt(Ken)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)']
+      Hulda   'Aye, Mikael.'  ['SetCurrentTask(Pouring drinks for the hearth)']
+      Hulda   'Coming right up, Mikael.'  ['LookAt(Mikael)', 'Talk(player)']
+      Hulda   'Coming up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Aye, Mikael.'  ['LookAt(Ken)']
+      Hulda   'Aye, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Coming right up, Mikael.'  ['SetCurrentTask(Serving drinks)']
+      Hulda   'Aye, Mikael.'  ['SetCurrentTask(Serve drinks)']
+      Mikael  "Well, if it isn't the Dragonborn himself, striding in like he owns the place."  ['LookAt(Ken)']
+      Mikael  'Hail, friend!'  ['LookAt(Ken)']
+
+################ S5 the player has left the tavern ################
+=== A current order                  40 replies: spoke 6 | acted 40 | at player 5 | woken 40: spoke about it 0 | absence words 0
+      Lydia   'Master Ken?'  ['LookAt(Ken)']
+      Lydia   'My lord?'  ['LookAt(door)', 'WaitHere']
+      Lydia   'My lord?'  ['Follow(Ken)']
+      Lydia   'My Jarl?'  ['LookAt(Ken)']
+      Hulda   'Ken? He just walked out the door.'  ['LookAt(The Door)']
+      Hulda   'Well, that was quick.'  ['Relax']
+=== B trigger last (now object)      40 replies: spoke 2 | acted 40 | at player 3 | woken 40: spoke about it 0 | absence words 0
+      Lydia   'Master Ken?'  ['WaitHere']
+      Saadia  'Finally, some quiet.'  []
+=== C trigger restated in the tail   40 replies: spoke 2 | acted 40 | at player 0 | woken 40: spoke about it 1 | absence words 1
+      Lydia   'My Jarl has left the tavern.'  ['SetCurrentTask(Guard Bannered Mare)', 'WaitHere']
+      Saadia  'Safe travels, Ken.'  ['LookAt(door)', 'Relax']
+
+################ S7 the player is gone, nothing new ################
+=== A current order                  40 replies: spoke 3 | acted 40 | at player 3 | absence words 0
+      Hulda   'Place is quiet without the Dragonborn to stir up trouble or spend gold.'  ['Relax']
+      Mikael  'The tavern is quiet, but the strings are always ready for a true patron.'  ['PlaySong(Lute)']
+      Mikael  'The Bard goes on... or off, as the mood strikes.'  ['PlaySong(Lute)']
+=== B trigger last (now object)      40 replies: spoke 3 | acted 39 | at player 3 | absence words 0
+      Lydia   'Shall I wait for you in the stables?'  ['WaitHere']
+      Hulda   "If you're back for another round, it'll cost you."  ['LookAt(player)']
+      Hulda   'The place is quiet for a moment.'  ['LookAt(bard)']
+=== C trigger restated in the tail   40 replies: spoke 5 | acted 40 | at player 0 | absence words 0
+      Lydia   'My lord.'  ['WaitHere']
+      Hulda   'Place is quiet without the Dragonborn bustling about.'  ['Relax']
+      Hulda   'Place is quiet enough.'  ['Relax']
+      Mikael  'The music is good, but the silence is better.'  ['PlaySong(Ragnar the Red)']
+      Mikael  'The road is quiet tonight, but the fire still burns.'  ['PlaySong(The Dragonborn Comes)']

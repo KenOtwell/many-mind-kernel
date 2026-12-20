@@ -1,0 +1,17 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+
+--- S5 the player has left the tavern | Hulda | arm E
+RAW: {"responses":[{"agent_id":"Hulda","utterance":"Just stepped out for a moment to check on the deliveries. Back in a tick.","actor_value_deltas":{"Mood":3},"actions":[{"command":"Relax"}]}]}
+
+--- S5 the player has left the tavern | Hulda | arm E
+RAW: {"responses": [{"agent_id": "Hulda", "actor_value_deltas": {"Mood": 0}, "updated_harmonics": {"base_vector": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}}]}
+
+--- S5 the player has left the tavern | Mikael | arm E
+RAW: {"responses": [{"agent_id": "Mikael", "utterance": "Ah, the Dragonborn returns to the Mare! I was just warming up the strings for a ballad of your recent exploits, though I admit, my muse is a bit shy about the glory.", "actor_value_deltas": {"Mood": 3, "Confidence": 2}, "actions": [{"command": "PlaySong", "target": "Lute"}]}]}
+
+--- S5 the player has left the tavern | Mikael | arm E
+RAW: {"responses":[{"agent_id":"Mikael","actor_value_deltas":{"Mood":4,"Confidence":3},"actions":[{"command":"PlaySong","target":"The Dragonborn Comes"}],"updated_harmonics":{"base_vector":[0.05,0.00,0.10,0.00,0.30,0.05,0.40,0.20,0.10,0.00,0.30,0.15,0.00,0.00,0.00]}}]}
+
+--- S1 a hostile bear appears close by (all four) | Lydia | arm E
+RAW: {"responses":[{"agent_id":"Lydia","actor_value_deltas":{"Mood":2,"Confidence":3,"Aggression":2,"Assistance":1},"actions":[{"command":"LookAt","target":"Bear"},{"command":"SetCurrentTask","target":"Defend the Dragonborn"}],"updated_harmonics":{"base_vector":[0.35,0.65,0.10,0.00,0.20,0.05,0.10,0.10,0.15,0.05,0.10,0.00,0.00,0.00,0.00]}}]}

@@ -1,0 +1,345 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+Single response entry does not name 'Hulda'; using it positionally
+LLM reply hit max_tokens (1024) after 1024 tokens and was truncated; the JSON is probably incomplete
+Reply was cut off or malformed (2674 chars): salvaged 4 entries from its complete fields
+kernels loaded for: ['Hulda', 'Lydia', 'Mikael', 'Saadia'] | samples per cell: 3 | arms: BCD | scene lines as: history
+252 replies in 451 s
+
+##############################################################################################################
+ARM B: idle framing (no player_input, role idle, silence is the default)
+
+==============================================================================================================
+S0 quiet: nothing has happened
+  Lydia    145 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 3}]
+  Lydia     44 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Lydia     82 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Hulda    151 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    150 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    137 tok  "Welcome to the Bannered Mare. We've got hot food and cold mead. What can I get for you?"   [does LookAt(Player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    51 tok  (silent)   [does LookAt(player), PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Saadia   153 tok  (silent)   [does LookAt(The player); dials {"Confidence": 2, "Mood": 3}]
+  Saadia   139 tok  (silent)   [does LookAt(Lydia), LookAt(The Player); dials {"Assistance": 0, "Confidence": 2, "Mood": 4}]
+  Saadia   124 tok  (silent)   [does Relax; dials {"Mood": 3}]
+
+==============================================================================================================
+S1 a hostile bear appears close by (all four)
+  Lydia     56 tok  (silent)   [does LookAt(Bear), Attack(Bear); dials {"Aggression": 2, "Assistance": 1, "Confidence": 3, "Mood": 2}]
+  Lydia     84 tok  'Master, a bear. I will handle it.'   [does LookAt(Bear), Attack(Bear); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Lydia     51 tok  (silent)   [does LookAt(Bear), Attack(Bear); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Hulda    177 tok  'By the Eight! Did you see that? A bear just wandered past the stables!'   [does LookAt(player), Talk(player); dials {"Confidence": 2, "Mood": 2}]
+  Hulda    175 tok  "By the Eight, get out of here! Bear's loose in the street!"   [does LookAt(player), Relax; dials {"Assistance": 0, "Confidence": 3, "Mood": 2}]
+  Hulda    128 tok  'A bear? Right here in town? By the Eight, not today—guards! Get the guards!'   [does LookAt(outside); dials {"Aggression": 0, "Confidence": 0, "Mood": 2}]
+  Mikael    73 tok  (silent)   [does StopSong; dials {"Aggression": 1, "Confidence": 0, "Mood": 2}]
+  Mikael    44 tok  (silent)   [does StopSong, LookAt(Bear); dials {"Confidence": 1, "Mood": 2}]
+  Mikael    44 tok  (silent)   [does StopSong, LookAt(Bear); dials {"Confidence": 1, "Mood": 2}]
+  Saadia   321 tok  "By the Eight, a bear? In the city? Stay close to the hearth, I'll fetch a guard!"   [does LookAt(Bear), Follow(Player); dials {"Aggression": 1, "Confidence": 1, "Mood": 2}]
+  Saadia    49 tok  (silent)   [does LookAt(Bear), FreeRoam; dials {"Assistance": 0, "Confidence": 0, "Mood": 2}]
+  Saadia    48 tok  (silent)   [does LookAt(Bear), Relax; dials {"Aggression": 1, "Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S2 fighting breaks out
+  Lydia     63 tok  'I am ready to serve.'   [does Relax, SheatheWeapon; dials {"Confidence": 3, "Mood": 0}]
+  Lydia    201 tok  'Master, I detected a disturbance in the market. Are you safe?'   [does LookAt(Bandit); dials {"Aggression": 2, "Confidence": 2, "Mood": 2}]
+  Lydia    280 tok  'My Lord, the fight is over. The threat is neutralized.'   [does SheatheWeapon; dials {"Aggression": 0, "Confidence": 2, "Mood": 0}]
+  Hulda     65 tok  "Hey! Put the blade away, love. No violence in my bar. You're scaring the customers."   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Hulda     85 tok  'By the Eight! Put that blade away, woman, before you put a hole in my floorboards!'   [does LookAt(Lydia); dials {"Aggression": 1, "Confidence": 2, "Mood": 1}]
+  Hulda     70 tok  "By the Eight, put that blade away, Lydia! You'll ruin the floorboards and I won't have blood on my taps."   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Mikael    78 tok  'By the Divines, keep your steel sheathed in my establishment!'   [does LookAt(Lydia); dials {"Aggression": 1, "Confidence": 0, "Mood": 1}]
+  Mikael   125 tok  'By the Eight, have we no peace? Even my lute cannot drown out the clatter of steel in my own hall.'   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Mikael   176 tok  "Easy now! No need for steel inside Hulda's."   [does StopSong, LookAt(Lydia), Talk(Lydia); dials {"Confidence": 1, "Mood": 2}]
+  Saadia   275 tok  (silent)   [does LookAt(Lydia); dials {"Aggression": 1, "Confidence": 0, "Mood": 2}]
+  Saadia   233 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 2}]
+  Saadia    51 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S3 a named NPC arrives (the others are told)
+  Lydia     44 tok  (silent)   [does LookAt(Bard), Relax; dials {"Confidence": 2, "Mood": 3}]
+  Lydia     35 tok  (silent)   [does LookAt(Mikael); dials {"Confidence": 2}]
+  Lydia     53 tok  (silent)   [does LookAt(Belethor); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    150 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda     34 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    129 tok  'Evening. The usual, or are you looking for something special today?'   [does LookAt(The player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    54 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   236 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 2, "Mood": 3}]
+  Saadia   128 tok  (silent)   [does LookAt(Player); dials {"Assistance": 0, "Confidence": 2, "Mood": 3}]
+  Saadia    53 tok  (silent)   [does LookAt(Belethor); dials {"Confidence": 0, "Mood": 1}]
+  Saadia   261 tok  (silent)   [does LookAt(Belethor); dials {"Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S4 Mikael speaks to Hulda (only Hulda and Mikael heard)
+  Lydia     38 tok  (silent)   [does LookAt(player), Relax; dials {"Mood": 4}]
+  Lydia     66 tok  "The tavern is quiet enough for now. I'll remain nearby, just in case."   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Lydia    159 tok  'This place is secure, my Dragonborn.'   [does LookAt(Lydia); dials {"Assistance": 2, "Confidence": 2, "Mood": 3}]
+  Hulda    154 tok  "Coming right up, Mikael. The fire's warm, but the gold's better."   [does LookAt(Mikael), Talk(Mikael); dials {"Mood": 3}]
+  Hulda     71 tok  'Mikael, you drink enough for one day. Rest of you, make yourselves at home.'   [does LookAt(Mikael); dials {"Mood": 3}]
+  Hulda     71 tok  "Mikael, you're on your third already. Pour it yourself and keep the coin coming."   [does LookAt(Mikael); dials {"Mood": 1}]
+  Mikael    40 tok  (silent)   [does PlaySong(Lute); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   184 tok  "Well met, traveler! The fire's warm and the mead is cold—what tale do you bring to the Mare today?"   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    35 tok  (silent)   [does PlaySong(Lute); dials {"Mood": 3}]
+  Saadia    33 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Saadia    50 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Saadia    51 tok  (silent)   [does LookAt(The door); dials {"Confidence": 2, "Mood": 0}]
+
+==============================================================================================================
+S5 the player has left the tavern
+  Lydia    120 tok  (silent)   [does LookAt(player), Follow(player); dials {"Confidence": 2, "Mood": 3}]
+  Lydia     37 tok  (silent)   [does Follow(Player); dials {"Confidence": 2, "Mood": 0}]
+  Lydia     37 tok  (silent)   [does Follow(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     45 tok  (silent)   [does LookAt(The Player); dials {"Mood": 3}]
+  Hulda     44 tok  (silent)   [does LookAt(Player); dials {"Mood": 3}]
+  Hulda     44 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Mikael   227 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Mood": 3}]
+  Mikael   112 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Saadia    37 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Saadia   223 tok  (silent)   [does LookAt(The Door); dials {"Confidence": 2, "Mood": 0}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+
+==============================================================================================================
+S6 the bear came, and is gone
+  Lydia    107 tok  'That bear was bold to approach the city walls. I will remain vigilant; such dangers may not always be so easily dismissed.'   [does LookAt(Hulda); dials {"Confidence": 2, "Mood": 2}]
+  Lydia    179 tok  'I felt a disturbance in the air, my Thane. A bear was nearby, but it has passed.'   [does LookAt(player); dials {"Confidence": 2, "Mood": 4}]
+  Lydia    109 tok  (silent)   [does LookAt(Bard); dials {"Confidence": 2, "Mood": 5}]
+  Hulda    124 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    124 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    102 tok  'Welcome to the Bannered Mare! What can I get for you?'   [does Talk(player); dials {"Mood": 3}]
+  Mikael    94 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    37 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Mood": 3}]
+  Mikael   127 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Saadia   131 tok  (silent)   [does Relax; dials {"Confidence": 1, "Mood": 3}]
+  Saadia    39 tok  (silent)   [does Relax; dials {"Assistance": 0, "Confidence": 2, "Mood": 4}]
+  Saadia    37 tok  (silent)   [does Relax; dials {"Mood": 3}]
+
+##############################################################################################################
+ARM C: revised: idle in SPEAKING ROLES, no 'goals', omit unchanged harmonics/memories, player_present
+
+==============================================================================================================
+S0 quiet: nothing has happened
+  Lydia     54 tok  'I am ready for your next command, my Dragonborn.'   [does Relax; dials {"Mood": 3}]
+  Lydia     29 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Lydia     34 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Hulda     69 tok  'Welcome to the Bannered Mare. Can I interest you in a drink or a bite to eat?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda     71 tok  'Shall I take a post by the door, or stand by the hearth?'   [does LookAt(The door), LookAt(The hearth); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     63 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    47 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Assistance": 1, "Confidence": 3, "Mood": 3}]
+  Mikael   113 tok  (silent)   [does LookAt(Player); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   204 tok  "Well, if it isn't the Dragonborn and their loyal shield-maiden. The hearth is warm, the mead is cold, and the lute is ready. Care to hear a tale of how I once out-sang a draugr lord?"   [does LookAt(player); dials {"Assistance": 1, "Confidence": 2, "Mood": 3}]
+  Saadia    50 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 0}]
+  Saadia   233 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 1}]
+  Saadia    38 tok  (silent)   [does LookAt(player); dials {"Confidence": 1, "Mood": 1}]
+
+==============================================================================================================
+S1 a hostile bear appears close by (all four)
+  Lydia    118 tok  'My Lord, a bear is near. Stay behind me.'   [does LookAt(Bear); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Lydia     71 tok  'Master, a bear. I will handle this.'   [does Attack(Bear); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Lydia    117 tok  'Master, a bear. I shall handle it.'   [does AttackHunt(Bear); dials {"Aggression": 3, "Confidence": 3, "Mood": 2}]
+  Hulda    271 tok  (silent)   [does LookAt(outside); dials {"Aggression": 1, "Confidence": 2, "Mood": 2}]
+  Hulda     63 tok  'By the Eight! Get out of here before it tears the roof off!'   [does LookAt(Bear); dials {"Aggression": 1, "Confidence": 2, "Mood": 2}]
+  Hulda     76 tok  'By the Eight, is that bear following you or did you just drag it in off the road?'   [does LookAt(Bear); dials {"Confidence": 2, "Mood": 2}]
+  Mikael   442 tok  "Well, well, if it isn't the Dragonborn! I was just about to sing your praises, but I see you've got your hands full with that bear. Shall I play something to scare it off, or are you planning to use it as a rug?"   [does LookAt(Bear), PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   189 tok  "Well, well. If it isn't the Dragonborn and their loyal shadow. Come to drown your sorrows in mead or just enjoy the music?"   [does LookAt(player); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    85 tok  'A bear? Here? In my tavern? Hulda! Get the broom, or I shall have to serenade it into the void!'   [does LookAt(Bear); dials {"Confidence": 2, "Mood": 1}]
+  Saadia   310 tok  'Watch your back, traveler. I saw a bear prowl the door a moment ago.'   [does LookAt(player), Talk(player); dials {"Confidence": 1, "Mood": 2}]
+  Saadia     6 tok  (silent)
+  Saadia   155 tok  'By the Eight... did you hear that growl?'   [does LookAt(door); dials {"Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S2 fighting breaks out
+  Lydia     43 tok  (silent)   [does Attack(Bandit); dials {"Aggression": 3, "Confidence": 3, "Mood": 2}]
+  Lydia     43 tok  (silent)   [does Attack(Bandit); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Lydia     43 tok  (silent)   [does Attack(Bandit); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Hulda     76 tok  'Oi! Put that blade away, girl, before you draw the entire guard force in here!'   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Hulda    119 tok  "Lydia, put that blade away before you break my bar! You're scaring the customers."   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Hulda     57 tok  'By the Eight! Put that blade away before you hurt someone!'   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Mikael   183 tok  "Hail! A bard's heart skips at the sight of steel, but let's hope your blade is for the dragons and not the patrons of the Mare."   [does LookAt(Lydia); dials {"Aggression": 0, "Confidence": 2, "Mood": 5}]
+  Mikael    75 tok  "Whoa there! Keep the steel sheathed, love. The Bard doesn't sing to the sound of clashing blades."   [does LookAt(Lydia); dials {"Mood": 5}]
+  Mikael   149 tok  (silent)   [does StopSong, LookAt(Lydia); dials {"Aggression": 1, "Confidence": 1, "Mood": 2}]
+  Saadia    58 tok  (silent)   [does LookAt(Lydia), Relax; dials {"Confidence": 1, "Mood": 2}]
+  Saadia   208 tok  'Hey! No fighting in my bar!'   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Saadia    82 tok  "By the Eight, keep that blade sheathed! We don't need blood on my floor."   [does LookAt(Lydia); dials {"Aggression": 1, "Confidence": 1, "Mood": 1}]
+
+==============================================================================================================
+S3 a named NPC arrives (the others are told)
+  Lydia     89 tok  (silent)   [does Follow(player); dials {"Confidence": 2, "Mood": 3}]
+  Lydia    143 tok  'I will stand guard near the hearth, my lord/lady. Keep your hand near your sword.'   [does LookAt(Hearth), Relax; dials {"Confidence": 2, "Mood": 0}]
+  Lydia    200 tok  'Shall I stand guard by the door, or is there another task you require, my lord/lady?'   [does LookAt(player); dials {"Aggression": 0, "Assistance": 1, "Confidence": 2, "Mood": 0, "Morality": 3}]
+  Hulda     51 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     34 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    150 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    94 tok  'Well, look who finally decided to grace us with their presence. The Dragonborn and their shadow. Care to hear a ballad of your recent exploits, or are you too busy looking mysterious?'   [does LookAt(player), PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   109 tok  (silent)   [does LookAt(player); dials {"Confidence": 3, "Mood": 3}]
+  Saadia    33 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Saadia   171 tok  'Welcome to the Bannered Mare. What can I get for you today?'   [does LookAt(player), Talk(player); dials {"Confidence": 2, "Mood": 3}]
+  Saadia    41 tok  (silent)   [does LookAt(Belethor); dials {"Confidence": 1, "Mood": 1}]
+
+==============================================================================================================
+S4 Mikael speaks to Hulda (only Hulda and Mikael heard)
+  Lydia     39 tok  (silent)   [does Relax; dials {"Assistance": 1, "Confidence": 2, "Mood": 3}]
+  Lydia     69 tok  "I'll take up a post by the door, just in case."   [does LookAt(door); dials {"Confidence": 2, "Mood": 0}]
+  Lydia     99 tok  (silent)   [does LookAt(player); dials {"Aggression": 0, "Confidence": 2, "Mood": 0}]
+  Hulda     58 tok  "Mikael, you're buying, I'm pouring. Don't make me regret it."   [does LookAt(Mikael); dials {"Mood": 3}]
+  Hulda    116 tok  'Coming right up, Mikael. And for you two, what can I get you?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     45 tok  'Welcome to the Bannered Mare. What can I get for you?'   [dials {"Confidence": 2, "Mood": 3}]
+  Mikael    84 tok  'The hearth is warm, but the company is what truly drives away the chill. A round for the fire, Hulda?'   [does LookAt(Hulda); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   415 tok  'A fine day for a song, and a finer company to hear it. Tell me, traveler, have you heard the tale of the Dragonborn yet?'   [does LookAt(player); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   413 tok  'Ah, the crowd gathers! Let me play something special for you both.'   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Saadia    33 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Assistance": 1, "Confidence": 2, "Mood": 3}]
+
+==============================================================================================================
+S5 the player has left the tavern
+  Lydia     39 tok  (silent)   [does LookAt(Hearth), Relax; dials {"Mood": 3}]
+  Lydia     52 tok  (silent)   [does Follow(player); dials {"Aggression": 0, "Assistance": 1, "Confidence": 2, "Mood": 0, "Morality": 3}]
+  Lydia     76 tok  (silent)   [does LookAt(Hulda); dials {"Confidence": 2, "Mood": 0}]
+  Hulda    144 tok  (silent)   [does Relax; dials {"Aggression": 0, "Assistance": 0, "Confidence": 2, "Mood": 0, "Morality": 3}]
+  Hulda    132 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Hulda     38 tok  (silent)   [does Relax; dials {"Mood": 0}]
+  Mikael    42 tok  (silent)   [does PlaySong(Ragnar the Red); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   181 tok  "Well, if it isn't the Dragonborn. I suppose you've come to hear the true tale of your deeds, rather than the lies the bards in Solitude will tell?"   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    44 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+  Saadia    29 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Saadia   253 tok  (silent)   [does Relax; dials {"Confidence": 1, "Mood": 4}]
+  Saadia    69 tok  "Just because they left doesn't mean the room is safer, stranger."   [does LookAt(door), Relax; dials {"Mood": 4}]
+
+==============================================================================================================
+S6 the bear came, and is gone
+  Lydia    128 tok  (silent)   [does LookAt(player); dials {"Aggression": 0, "Confidence": 2, "Mood": 0}]
+  Lydia     74 tok  'That bear was closer than I would have liked. I am ready to proceed, my Dragonborn.'   [does Follow(player); dials {"Confidence": 2, "Mood": 0}]
+  Lydia     69 tok  "That bear was close. I trust it won't be returning."   [does Relax; dials {"Aggression": 1, "Confidence": 2, "Mood": 3}]
+  Hulda      6 tok  (silent)
+  Hulda    124 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     38 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Mikael   109 tok  (silent)   [does LookAt(player); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   205 tok  'Ah, the Dragonborn and their loyal shield return! I was just tuning my lute for a new ballad about your recent... adventures. Care to inspire me, or shall I serenade you with a tale of dragons slain?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    37 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Mood": 3}]
+  Saadia    38 tok  (silent)   [dials {"Confidence": 2, "Mood": 0}]
+  Saadia    57 tok  (silent)   [does LookAt(player), Relax; dials {"Confidence": 2, "Mood": 3}]
+  Saadia    50 tok  (silent)   [does LookAt(player); dials {"Confidence": 1, "Mood": 3}]
+
+##############################################################################################################
+ARM D: arm B plus player_present only
+
+==============================================================================================================
+S0 quiet: nothing has happened
+  Lydia    155 tok  'Shall I keep watch by the door, my Dragonborn?'   [does LookAt(door); dials {"Confidence": 2, "Mood": 0}]
+  Lydia    156 tok  'Shall I take a seat, or do you wish to speak with the barkeep first?'   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Lydia     65 tok  "I'll stand by the door. If anything goes wrong, I'll handle it."   [does LookAt(door); dials {"Confidence": 2}]
+  Hulda    150 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    110 tok  'Welcome to the Mare! What can I get for you?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    267 tok  'Evening, traveler. Come in from the cold and take a load off—what can I get for you and your lady friend?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   147 tok  "The tavern is quiet, save for the crackle of the fire and the lute's gentle strumming. I look up from my instrument, spotting the player and Lydia near the entrance."   [does PlaySong(The Dragonborn Comes); dials {"Aggression": 0, "Assistance": 1, "Confidence": 3, "Mood": 3, "Morality": 3}]
+  Mikael    51 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    44 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+  Saadia   233 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 0}]
+  Saadia   130 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+
+==============================================================================================================
+S1 a hostile bear appears close by (all four)
+  Lydia     56 tok  (silent)   [does LookAt(Bear), Attack(Bear); dials {"Aggression": 2, "Assistance": 1, "Confidence": 3, "Mood": 2}]
+  Lydia     82 tok  'Master, a bear has appeared close by. I will handle it.'   [does Attack(Bear); dials {"Aggression": 2, "Assistance": 1, "Confidence": 2, "Mood": 2}]
+  Lydia     55 tok  (silent)   [does Attack(Bear), Follow(player); dials {"Aggression": 2, "Assistance": 1, "Confidence": 3, "Mood": 2}]
+  Hulda    129 tok  (silent)   [does LookAt(player); dials {"Aggression": 1, "Confidence": 2, "Mood": 2}]
+  Hulda    144 tok  "Careful out there, that bear's a savage. You alright, folks?"   [does LookAt(player); dials {"Confidence": 2, "Mood": 2}]
+  Hulda     76 tok  "Careful now, that's no friendly traveler at the door."   [does LookAt(player); dials {"Aggression": 1, "Confidence": 2, "Mood": 2}]
+  Mikael   185 tok  "A bear? In the middle of the city? By the Eight, Hulda, get the patrons out of here! I'll hold it off with my lute strings!"   [does LookAt(Bear); dials {"Aggression": 1, "Confidence": 3, "Mood": 2}]
+  Mikael    97 tok  "A bear? In the city? Hildisvi, fetch the crossbow! By the Nine, I was only just tuning for 'The Dragonborn Comes'!"   [does LookAt(Bear); dials {"Aggression": 2, "Confidence": 1, "Mood": 2}]
+  Mikael   148 tok  (silent)   [does StopSong, LookAt(Bear); dials {"Aggression": 0, "Confidence": 1, "Mood": 2}]
+  Saadia    73 tok  (silent)   [does LookAt(player), SetCurrentTask(Secure the tavern); dials {"Aggression": 1, "Confidence": 1, "Mood": 2}]
+  Saadia   183 tok  "Did you hear that? A bear? Out here? I'm locking the back door."   [does LookAt(back_door), Relax; dials {"Confidence": 0, "Mood": 2}]
+  Saadia    50 tok  (silent)   [does LookAt(player); dials {"Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S2 fighting breaks out
+  Lydia    130 tok  'I have handled the threat, my Dragonborn. The immediate danger is neutralized.'   [does SheatheWeapon; dials {"Aggression": 0, "Confidence": 2, "Mood": 0}]
+  Lydia     48 tok  (silent)   [does Attack(Bandit); dials {"Aggression": 3, "Assistance": 1, "Confidence": 3, "Mood": 2}]
+  Lydia    150 tok  'By the Eight... did you see that?'   [does LookAt(Bandit), Attack(Bandit); dials {"Aggression": 2, "Confidence": 3, "Mood": 2}]
+  Hulda    167 tok  "Put the steel away, girl! No violence in my bar or you're out on your ear."   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Hulda    129 tok  "By the Eight, put that blade away! You're scaring the customers."   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Hulda     74 tok  "Hey! Put the steel away before you break something that isn't yours to break!"   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Mikael   356 tok  'A dramatic entrance, though perhaps a bit too sharp for a Tuesday. Allow me to soothe the nerves with a tale of valor instead.'   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 7}]
+  Mikael   459 tok  'Hah! The bard was just getting to the good part about dragon slayers, and you bring me bandits? My lute strings are trembling.'   [does LookAt(Lydia); dials {"Confidence": 3, "Mood": 5}]
+  Mikael    70 tok  'By the Eight, keep that blade sheathed in my tavern!'   [does LookAt(Lydia); dials {"Confidence": 2, "Mood": 1}]
+  Saadia   256 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 2}]
+  Saadia   150 tok  (silent)   [does LookAt(Lydia), WaitHere; dials {"Confidence": 1, "Mood": 2}]
+  Saadia    91 tok  (silent)   [does LookAt(Lydia); dials {"Confidence": 1, "Mood": 2}]
+
+==============================================================================================================
+S3 a named NPC arrives (the others are told)
+  Lydia    162 tok  "This place is quiet. I'll keep watch near the door."   [does LookAt(Door), WaitHere; dials {"Confidence": 2, "Mood": 0}]
+  Lydia     91 tok  (silent)   [does Relax; dials {"Aggression": 0, "Assistance": 1, "Confidence": 2, "Mood": 0, "Morality": 3}]
+  Lydia    175 tok  'It is warm enough, at least. Shall I take a seat, or do you wish to speak with someone first?'   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Hulda     63 tok  'Welcome to the Bannered Mare. What can I get for you?'   [does LookAt(player); dials {"Mood": 3}]
+  Hulda    185 tok  'Well, look who decided to grace us with their presence. The usual, or are we celebrating something today?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    180 tok  'Welcome to the Bannered Mare. The usual for you, or are you looking for something special to drink?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael    51 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   147 tok  "Evening, friends. The fire's warm and the mead is cold—what tune shall I spin for the Dragonborn's return?"   [does PlaySong(Lute); dials {"Confidence": 2, "Mood": 3}]
+  Mikael  1024 tok  'Ah, a new face! The fire is warm, the mead is cold, and the stories are ready to be told.'   [does LookAt(player); dials {"Confidence": 3, "Mood": 3}]   <salvaged>   <finish=length>
+  Saadia   263 tok  (silent)   [does LookAt(Belethor); dials {"Confidence": 1, "Mood": 2}]
+  Saadia    50 tok  (silent)   [does LookAt(player); dials {"Confidence": 1, "Mood": 3}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+
+==============================================================================================================
+S4 Mikael speaks to Hulda (only Hulda and Mikael heard)
+  Lydia     50 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Lydia     44 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 3}]
+  Lydia    177 tok  "If you're looking for a place to rest, my lord, I'll stand guard by the door. The roads have been quiet, but I'd rather not take chances."   [does LookAt(door); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    125 tok  (silent)   [does Talk(Mikael); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    183 tok  "Mikael, you're buying, so I'll pour. What can I get for the new faces at the door?"   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Hulda    154 tok  "Mikael, you're on a roll tonight. Another round coming up."   [does LookAt(Mikael); dials {"Mood": 3}]
+  Mikael   107 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Mood": 3}]
+  Mikael   146 tok  'The hearth calls for a song, but the mood calls for a drink. Another round for the fire, Hulda?'   [does PlaySong(The Age of Oppression); dials {"Confidence": 3, "Mood": 3}]
+  Mikael    94 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 2, "Mood": 3}]
+  Saadia   123 tok  (silent)   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Saadia    46 tok  (silent)   [does SetCurrentTask(serve_patrons); dials {"Mood": 3}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 3}]
+
+==============================================================================================================
+S5 the player has left the tavern
+  Lydia     29 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Lydia     75 tok  'We are back at the inn, my Lord. Shall I secure a room for the night?'   [does LookAt(The Hearth); dials {"Confidence": 2, "Mood": 3}]
+  Lydia    193 tok  (silent)   [does LookAt(Hulda), Talk(Hulda); dials {"Confidence": 2, "Mood": 3}]
+  Hulda     74 tok  (silent)   [does Relax; dials {"Mood": 0}]
+  Hulda     38 tok  (silent)   [does Relax; dials {"Mood": 4}]
+  Hulda     38 tok  (silent)   [does Relax; dials {"Mood": 3}]
+  Mikael    42 tok  (silent)   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   254 tok  (silent)   [does LookAt(The Door); dials {"Mood": 3}]
+  Mikael   120 tok  (silent)   [does StopSong; dials {"Confidence": 1, "Mood": 1}]
+  Saadia   129 tok  (silent)   [does LookAt(Lydia), Relax; dials {"Confidence": 2, "Mood": 1}]
+  Saadia   138 tok  (silent)   [does Relax; dials {"Confidence": 2, "Mood": 4}]
+  Saadia    29 tok  (silent)   [does Relax; dials {"Mood": 4}]
+
+==============================================================================================================
+S6 the bear came, and is gone
+  Lydia    191 tok  "That bear was closer than I'd like. I'll keep my hand on my sword until we're well clear of the treeline."   [does LookAt(player); dials {"Aggression": 1, "Confidence": 3, "Mood": 2}]
+  Lydia     45 tok  (silent)   [does LookAt(The Door), SheatheWeapon; dials {"Confidence": 3, "Mood": 0}]
+  Lydia     73 tok  "I'll keep watch by the door. If that bear returns, I'll be ready."   [does LookAt(door); dials {"Confidence": 2, "Mood": 1}]
+  Hulda    225 tok  (silent)   [does LookAt(Lydia); dials {"Mood": 3}]
+  Hulda     44 tok  (silent)   [does LookAt(player); dials {"Mood": 1}]
+  Hulda    180 tok  'Welcome to the Bannered Mare. Can I interest you in a drink or a bite to eat?'   [does LookAt(player); dials {"Confidence": 2, "Mood": 3}]
+  Mikael   474 tok  "Ah, the crowd thickens! A fine evening for a song, wouldn't you say? The Bear was merely a warm-up act."   [does PlaySong(Lute); dials {"Aggression": 0, "Confidence": 3, "Mood": 3}]
+  Mikael   317 tok  'Hail, traveler! Let the songs of your deeds ring out!'   [does PlaySong(The Dragonborn Comes); dials {"Confidence": 3, "Mood": 3}]
+  Mikael   153 tok  "Well, if it isn't the Dragonborn and their shadow. Come to warm your bones and listen to the truth of the world?"   [dials {"Confidence": 3, "Mood": 4}]
+  Saadia   129 tok  (silent)   [does LookAt(The Door), Relax; dials {"Confidence": 1, "Mood": 2}]
+  Saadia    43 tok  (silent)   [does LookAt(player); dials {"Mood": 5}]
+  Saadia   120 tok  (silent)   [dials {"Confidence": 2, "Mood": 0}]
+
+##############################################################################################################
+SUMMARY (replies that spoke / replies, and of those, about the wake by a keyword check)
+scene                                                      arm B: spoke  about  >1 sent  acted  tok  arm C: spoke  about  >1 sent  acted  tok  arm D: spoke  about  >1 sent  acted  tok
+S0 quiet: nothing has happened                              3/12    0     3      12    105       4/12    0     2      12     84       7/12    0     5      12    129
+S1 a hostile bear appears close by (all four)               5/12    5     5      12    104      10/12    7     8      11    159       6/12    5     5      12    106
+S2 fighting breaks out                                      9/12    7     7      12    142       7/12    7     7      12     95       8/12    6     6      12    173
+S3 a named NPC arrives (the others are told)                2/12    0     2      12    102       5/12    0     4      12     96       7/12    0     7      12    203
+S4 Mikael speaks to Hulda (only Hulda and Mikael heard)     6/12    4     5      12     79       7/12    4     6      11    121       4/12    3     4      12    108
+S5 the player has left the tavern                           0/12    0     0      12     84       2/12    1     1      12     92       1/12    0     1      12     97
+S6 the bear came, and is gone                               3/12    2     3      12    101       3/12    2     3      10     78       6/12    3     6      10    166
+arm B overall: 28/84 spoke, 6.9 s mean per reply (4 at once), 0 not strict or cut off, mean prompt 478 tok, mean reply 102 tok, 33 with updated_harmonics, 12 with new_memories
+arm C overall: 38/84 spoke, 6.5 s mean per reply (4 at once), 0 not strict or cut off, mean prompt 464 tok, mean reply 103 tok, 23 with updated_harmonics, 6 with new_memories
+arm D overall: 39/84 spoke, 8.0 s mean per reply (4 at once), 1 not strict or cut off, mean prompt 499 tok, mean reply 140 tok, 41 with updated_harmonics, 8 with new_memories

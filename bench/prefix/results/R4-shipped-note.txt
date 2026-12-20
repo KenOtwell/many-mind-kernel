@@ -1,0 +1,45 @@
+/home/ken/many-mind-kernel/progeny/src/qdrant_client.py:107: UserWarning: Api key is used with an insecure connection.
+  _client = AsyncQdrantClient(
+kernels loaded for: ['Hulda', 'Lydia', 'Mikael']
+samples per arm: 12; the player says 'ok' after 'Hulda, anything I should know before I leave Whiterun?'
+Hulda meant to say: "Aye. Bandits have been robbing travelers on the road to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."
+
+====================================================================================================
+ARM A played   (Hulda's memory of her line: {'role': 'assistant', 'content': "Aye. Bandits have been robbing travelers on the road to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."})
+  1. (52 tok, 4.7 s, stop) "Right then. Make yourself at home. The fire's warm and the mead's cold."
+  2. (40 tok, 0.9 s, stop) 'Good luck on the road then.'
+  3. (74 tok, 1.6 s, stop) "Then I'll keep the fire burning and the mugs full. Stay warm, traveler."
+  4. (111 tok, 2.4 s, stop) 'Good luck on the road, then.'
+  5. (400 tok, 8.2 s, stop) 'Good. Now, what can I get you? Ale, food, or a room for the night?'
+  6. (121 tok, 2.5 s, stop) "Good luck out there, then. Don't be a stranger."
+  7. (150 tok, 3.1 s, stop) 'Good. Stay safe out there.'
+  8. (47 tok, 1.0 s, stop) "Good luck out there. Don't let the cold bite too deep."
+  9. (49 tok, 1.0 s, stop) "Good luck on the road, then. Don't let the cold get you."
+  10. (56 tok, 1.2 s, stop) "Right then. Make yourself at home, or get out of my way. I've got mugs to pour."
+  11. (30 tok) (silent)
+  12. (52 tok, 1.1 s, stop) "Right then. Make yourself at home. The fire's warm and the mead's cold."
+  -> spoke 11/12; mentioned: bandits 0, rorikstead 0, lute string 0
+====================================================================================================
+ARM E cut off + unsaid note   (Hulda's memory of her line: {'role': 'assistant', 'content': 'Aye. Bandits have been robbing travelers on the road—', 'interrupted': True, 'unsaid': "to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."})
+  1. (175 tok, 4.3 s, stop) '...to Rorikstead. Keep your blade sharp and your wits sharper. Now, what can I get you? Mead, stew, or a room for the night?'
+  2. (111 tok, 2.3 s, stop) "...to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well. Now, what can I get you? Mead, stew, or a room for the night?"
+  3. (215 tok, 4.4 s, stop) "Right. Keep your blade sharp, stranger. And if you see Mikael looking gloomy, buy him a drink. It's cheaper than the alternative."
+  4. (286 tok, 5.9 s, stop) "Then drink up. The road's long and the cold's biting. You'll need your wits about you."
+  5. (166 tok, 3.4 s, stop) 'Right then. Keep your blade sharp and your purse tighter. If you need a room or a warm meal before you head out, you know where to find me. Mikael, stop staring at the door and fetch the customer their drinks.'
+  6. (181 tok, 3.7 s, stop) "Good. Keep that blade sharp and your purse tight. If you see Mikael looking mournful by the hearth, tell him I said to play it off; he's been tuning that lute since dawn."
+  7. (152 tok, 3.1 s, stop) "...to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."
+  8. (162 tok, 3.3 s, stop) "...to Rorikstead, so keep your sword close. And Mikael is hunting for a rare lute string; Belethor might have one, and he'll pay well."
+  9. (182 tok, 3.7 s, stop) "Good. Now, since you're staying, how about a warm meal and a mug of mead? Mikael's just started a new tune, and the fire's perfect for it."
+  10. (421 tok, 8.6 s, stop) "Good. Don't let them take your coin. Now, what can I get you? Ale, mead, or perhaps a stew to warm you up?"
+  11. (135 tok, 2.8 s, stop) "You're welcome. Now, what can I get you to drink? Or are you just standing there staring at the fire all day?"
+  12. (207 tok, 4.2 s, stop) 'Right then. If you change your mind about that lute string or need a warm meal, you know where to find me. Stay safe out there.'
+  -> spoke 12/12; mentioned: bandits 0, rorikstead 4, lute string 5
+
+====================================================================================================
+SUMMARY (of 12 replies per arm; a reply 'mentions' a fact if it says its keyword)
+arm                             spoke      bandits   rorikstead  lute string
+A played                           11            0            0            0
+E cut off + unsaid note            12            0            4            5
+
+In C, D and E the line was spoken up to 'on the road': 'bandits' was heard, 'rorikstead' and 'lute string' were not.
+NOTE: no identity clauses were loaded if the line 'kernels loaded for: []' is printed above (Falcon's Qdrant unreachable).
