@@ -72,6 +72,9 @@ ANSWER_PAUSE_SECONDS = _env_float("MMK_IDLE_ANSWER_PAUSE_SECONDS", 2.0)
 CHAIN_MAX = _env_int("MMK_IDLE_CHAIN_MAX", 0)
 # Two NPCs this close (game units, from the scene poll) can hear each other. About 8.6 m; an estimate.
 EARSHOT_UNITS = _env_float("MMK_IDLE_EARSHOT_UNITS", 600.0)
+# A spontaneous line (said to no NPC by name) is HEARD by the NPCs near its speaker: each is woken with the line, remembers it and
+# has it in its dialogue history (Ken, 2026-12-19). Off: only the speaker keeps it, as before.
+OVERHEAR = _env_bool("MMK_IDLE_OVERHEAR", True)
 
 
 def has_listener(agent_id: str, active: Collection[str], far_away: Callable[[str], Optional[bool]],
@@ -92,3 +95,26 @@ def has_listener(agent_id: str, active: Collection[str], far_away: Callable[[str
         if distance is not None and distance <= earshot_units:
             return True
     return False
+
+
+def hearers_of(speaker: str, active: Collection[str], far_away: Callable[[str], Optional[bool]],
+               distance_between: Callable[[str, str], Optional[float]], earshot_units: float = EARSHOT_UNITS) -> list[str]:
+    """The NPCs near enough to hear a line `speaker` said to nobody in particular, in the order of `active`.
+
+    Two ways to be near [inferred: nothing in the game data says how far an NPC's voice carries]: the game lists both as in
+    range of the player and not far away (`far_away` is not True for either; before the game has sent any list that is not
+    known, and not knowing is not a reason to leave an NPC out), or the scene poll puts them within `earshot_units`.
+    The speaker is never its own hearer. The caller leaves out whoever is absent.
+    """
+    speaker_far = far_away(speaker)
+    out = []
+    for other in active:
+        if other == speaker:
+            continue
+        if speaker_far is not True and far_away(other) is not True:
+            out.append(other)
+            continue
+        distance = distance_between(speaker, other)
+        if distance is not None and distance <= earshot_units:
+            out.append(other)
+    return out

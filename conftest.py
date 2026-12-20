@@ -33,6 +33,7 @@ def _reset_round_policy_state():
             routes._idle_chain = 0
             routes._players_waiting = 0
             routes._recent_directed.clear()
+            routes._recent_spoken.clear()
             routes._last_npc_speech = None
             routes._last_heartbeat = None
             routes._recall_shadow = None

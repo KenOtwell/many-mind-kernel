@@ -61,6 +61,9 @@ def _fast_idle(monkeypatch):
     monkeypatch.setattr(idle, "NPC_COOLDOWN_SECONDS", 0.0)
     monkeypatch.setattr(idle, "ANSWER_PAUSE_SECONDS", 0.0)
     monkeypatch.setattr(round_policy, "ROUND_SIZE", 3)
+    # These tests are about named hand-offs and who fires. With overhearing on, every unnamed line wakes the room and scripted
+    # replies never run out (tests/test_overheard_speech.py covers that behaviour).
+    monkeypatch.setattr(idle, "OVERHEAR", False)
 
 
 def scene(active: list[str], far: tuple[str, ...] = (), *, floor_free: bool = True) -> Frames:

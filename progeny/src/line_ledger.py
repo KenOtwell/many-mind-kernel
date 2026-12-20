@@ -57,6 +57,8 @@ class OwnLine:
     text: str                      # what the NPC meant to say
     game_ts: float = 0.0           # game time of the turn that produced it (stamps the memory)
     listeners: tuple[str, ...] = ()  # who was present, for the introduction hearsay
+    # Who heard it, when it was said to nobody in particular (an idle round's line): they remember it, as far as it is spoken.
+    heard_by: tuple[str, ...] = ()
     felt: Optional[list[float]] = None  # the speaker's fast buffer when it spoke (felt_at_speaking)
     created: float = 0.0           # monotonic
     status: str = PENDING
@@ -105,10 +107,11 @@ class LineLedger:
     # -- inputs ---------------------------------------------------------------
 
     def register(self, turn_id: UUID, agent_id: str, text: str, *, game_ts: float = 0.0,
-                 listeners: tuple[str, ...] = (), felt: Optional[list[float]] = None) -> OwnLine:
+                 listeners: tuple[str, ...] = (), felt: Optional[list[float]] = None,
+                 heard_by: tuple[str, ...] = ()) -> OwnLine:
         """An NPC's line was generated and handed to Falcon. It is pending until Falcon says what became of it."""
         line = OwnLine(turn_id=turn_id, agent_id=agent_id, text=text, game_ts=game_ts,
-                       listeners=listeners, felt=felt, created=self._clock())
+                       listeners=listeners, heard_by=heard_by, felt=felt, created=self._clock())
         self._lines.append(line)
         return line
 

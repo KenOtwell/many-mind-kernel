@@ -223,6 +223,39 @@ def speech_wakes(events: Collection[Any], present: Collection[str],
     return out
 
 
+@dataclass(frozen=True)
+class HeardLine:
+    """An NPC line the game reported that was said to no NPC: whoever is near may hear it."""
+    speaker: str
+    text: str
+    companions: tuple[str, ...]   # the NPCs the game listed near the speaker (the `_speech` event's `companions`)
+    game_ts: float
+
+
+def overheard_lines(events: Collection[Any], present: Collection[str],
+                    is_non_agent: Callable[[object], bool] = lambda name: False) -> list[HeardLine]:
+    """The game's own NPC dialogue (`_speech`) that is aimed at no NPC (Ken, 2026-12-19: spontaneous speech is heard).
+
+    A line said to an NPC wakes that NPC (`speech_wakes`); its other hearers are not woken. A line said to nobody, or to the
+    player, is for the room: the caller finds who is near and wakes them. A player's own line is not one (its speaker is not an NPC).
+    """
+    out: list[HeardLine] = []
+    for event in events:
+        if event.event_type != "_speech" or not event.parsed_data:
+            continue
+        pd = event.parsed_data
+        speaker = str(pd.get("speaker") or "")
+        listener = str(pd.get("listener") or "")
+        text = str(pd.get("speech") or "").strip()
+        if not text or speaker not in present:
+            continue
+        if listener and listener != speaker and listener in present and not is_non_agent(listener):
+            continue  # said to an NPC: it is the one woken
+        companions = tuple(str(c) for c in (pd.get("companions") or []) if c and not is_non_agent(c))
+        out.append(HeardLine(speaker, text, companions, float(getattr(event, "game_ts", 0.0) or 0.0)))
+    return out
+
+
 # Words that may come before a name said as a vocative ("Hey, Mikael, ...").
 _VOCATIVE_LEAD = r"(?:(?:hey|well|now|ah|oh|and|so|aye|come|look)[ ,]+)?"
 

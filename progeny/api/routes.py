@@ -169,6 +169,9 @@ _players_waiting = 0
 # line (`_speech` with a listener) is then not a second wake.
 _recent_directed: dict[tuple[str, str], float] = {}
 DIRECTED_DEDUPE_SECONDS = 90.0
+# (speaker, the line's words) -> when this server generated it. Whatever the game reports back of a line already handled here
+# (`_speech`) is not heard a second time by whoever is near.
+_recent_spoken: dict[tuple[str, str], float] = {}
 # The heartbeat clock (progeny/src/idle.py): when any NPC last spoke (monotonic; None until the first look, which starts the
 # clock) and when the last heartbeat turn was given. Both are None at the start of a session.
 _last_npc_speech: float | None = None
@@ -1250,6 +1253,8 @@ async def _post_wakes(package: TickPackage) -> None:
             _note_npc_speech()
     for posting in _wake_detector.observe(view) + wakes.speech_wakes(events, view.registered, _accumulator._is_non_agent):
         _apply_posting(posting)
+    for heard in wakes.overheard_lines(events, view.registered, _accumulator._is_non_agent):
+        await _hear_game_line(heard)
 
 
 def _get_recall_shadow() -> "recall_shadow.RecallShadow":
@@ -1320,6 +1325,73 @@ def _shadow_done(task: "asyncio.Task") -> None:
     _shadow_tasks.discard(task)
     if not task.cancelled() and task.exception() is not None:
         logger.warning("Recall shadow failed (ignored): %s", task.exception())
+
+
+def _line_key(speaker: str, text: str) -> tuple[str, str]:
+    """A line's identity for telling the game's report of it from news: the speaker and its words, case and punctuation aside."""
+    return speaker, " ".join(re.sub(r"[^\w]+", " ", text.lower()).split())
+
+
+def _prune_recent(table: dict) -> None:
+    """Forget the entries of a (who, what) -> time table that are older than the dedupe window; keeps it small."""
+    now = time.monotonic()
+    for key in [k for k, t in table.items() if now - t > DIRECTED_DEDUPE_SECONDS]:
+        del table[key]
+
+
+async def _remember_heard_line(speaker: str, text: str, hearers: list[str], game_ts: float, shown: str = "") -> None:
+    """Put a line an NPC said to nobody in particular into each hearer's own memory and dialogue history (Ken, 2026-12-19).
+
+    Until now only the speaker kept an NPC's line. The history entry is `Hulda said: ...`, private to the hearer, with how it
+    landed for them (`record_heard_line`); the Qdrant memory is templated on the player's line (`_remember_player_line`):
+    keyed by the hearer's own reaction, with who was there as referents, so a later retrieval can find it. `shown` is what the
+    history gets when it differs from the memory (a line cut off ends in a dash). Non-fatal: without Qdrant only the history is written.
+    """
+    text = (text or "").strip()
+    hearers = [h for h in hearers if h != speaker]
+    if not text or not hearers:
+        return
+    _accumulator.record_heard_line(speaker, shown or text, hearers, harmonic_state=_harmonic_state)
+    try:
+        qdrant_cli = progeny_qdrant.get_client()
+    except RuntimeError:
+        return
+    heard = f"{speaker} said: {text}"
+    for agent_id in hearers:
+        try:
+            await qdrant_wrapper.ingest(
+                client=qdrant_cli, text=heard, collection=COLLECTION_NPC_MEMORIES, agent_id=agent_id, game_ts=game_ts,
+                event_type="heard_speech", emotional_override=_harmonic_state.get_deviation(agent_id),
+                extra_payload={**_lineage.memory_stamp(game_ts), "referents": [speaker, *hearers]})
+        except Exception as exc:
+            logger.warning("Heard-line write failed for %s (non-fatal): %s", agent_id, exc)
+
+
+async def _hear_game_line(heard: wakes.HeardLine) -> None:
+    """An NPC line the game reported, said to no NPC: whoever is near hears it (wake, history, memory). Under _pipeline_lock.
+
+    The hearers are the companions the game listed near the speaker; with none listed, the NPCs near it by the same rule as for a
+    line generated here (idle.hearers_of). A line this server generated and handed to Falcon is skipped: it was heard when it was said.
+    """
+    if not idle.OVERHEAR:
+        return
+    said = _recent_spoken.pop(_line_key(heard.speaker, heard.text), None)
+    if said is not None and time.monotonic() - said < DIRECTED_DEDUPE_SECONDS:
+        logger.info("Game report of %s's own line skipped: already heard when it was generated", heard.speaker)
+        return
+    absent = _accumulator.absent_npcs()
+    here = [n for n in _accumulator.present_npc_ids() if n != heard.speaker]
+    if heard.companions:
+        hearers = [n for n in here if n in heard.companions]
+    else:
+        hearers = idle.hearers_of(heard.speaker, here, _accumulator.is_far_away, _npc_distance)
+    hearers = [n for n in hearers if n not in absent]
+    if not hearers:
+        return
+    text = event_kinds.clip(f'{heard.speaker} said: "{heard.text}"')
+    for hearer in hearers:
+        _apply_posting(wakes.Posting(hearer, "heard", heard.speaker, text))
+    await _remember_heard_line(heard.speaker, heard.text, hearers, heard.game_ts or _game_clock.now())
 
 
 def _apply_posting(posting: wakes.Posting) -> None:
@@ -1930,7 +2002,45 @@ def _gate_idle_speech(rnd: _Round, responses: list[AgentResponse]) -> None:
         resp.utterance_key = None
 
 
-def _wake_named_listeners(rnd: _Round, resp: AgentResponse) -> None:
+def _addressed_listeners(rnd: _Round, resp: AgentResponse) -> list[str]:
+    """The NPCs (present, not absent) the line is aimed at BY NAME: a `Talk` target, or a name as its vocative."""
+    if not resp.utterance:
+        return []
+    talk_targets = [target for command, target in _effector_calls(resp) if command == "Talk"]
+    absent = _accumulator.absent_npcs()
+    here = [n for n in rnd.turn_context.active_npc_ids if n not in absent]
+    return wakes.addressed_npcs(resp.utterance, talk_targets, resp.agent_id, here)
+
+
+def _spontaneous_hearers(rnd: _Round, resp: AgentResponse, addressed: list[str]) -> list[str]:
+    """Who hears a line nobody was addressed in (Ken, 2026-12-19: spontaneous speech is treated like a player's, so a group can
+    carry a conversation). Only an IDLE round's line counts: an NPC's answer to the player in a player round wakes no one else.
+    The hearers are the present NPCs near the speaker (idle.hearers_of); the speaker and the absent are never among them."""
+    if not rnd.idle or not idle.OVERHEAR or not resp.utterance or addressed:
+        return []
+    here = [n for n in rnd.turn_context.active_npc_ids if n not in _accumulator.absent_npcs()]
+    return idle.hearers_of(resp.agent_id, here, _accumulator.is_far_away, _npc_distance)
+
+
+def _wake_hearers(rnd: _Round, resp: AgentResponse, hearers: list[str]) -> None:
+    """Wake each hearer of a spontaneous line with the line, the speaker NAMED (\"Hulda said: ...\"): the idle framing plus a wake,
+    not the player slot, which made NPCs answer the speaker as if she were the player (measured). It makes a hearer eligible for
+    an idle round and owes it no answer (that is the named listener's wake). The line is remembered either way. Like the named
+    hand-off it stops after idle.CHAIN_MAX in a row with no player line and no new event between."""
+    global _idle_chain
+    if not hearers:
+        return
+    if idle.CHAIN_MAX > 0 and _idle_chain >= idle.CHAIN_MAX:
+        logger.info("Line by %s not passed to %s as a wake: %d idle hand-offs in a row", resp.agent_id, hearers, _idle_chain)
+        return
+    text = event_kinds.clip(f'{resp.agent_id} said: "{resp.utterance}"')
+    for hearer in hearers:
+        _wake_board.post(hearer, "heard", resp.agent_id, text)
+        logger.info("Wake: %s <- heard (%s): %.80s", hearer, resp.agent_id, text)
+    _idle_chain += 1
+
+
+def _wake_named_listeners(rnd: _Round, resp: AgentResponse, listeners: list[str] | None = None) -> None:
     """An NPC's line aimed at another NPC BY NAME wakes that NPC with the line itself (Ken, 2026-12-19).
 
     The words are in the listener's own block as `wake` ("Hulda said to you: ..."), not only in the shared scene: with a
@@ -1942,8 +2052,8 @@ def _wake_named_listeners(rnd: _Round, resp: AgentResponse) -> None:
     global _idle_chain
     if not resp.utterance:
         return
-    talk_targets = [target for command, target in _effector_calls(resp) if command == "Talk"]
-    listeners = wakes.addressed_npcs(resp.utterance, talk_targets, resp.agent_id, rnd.turn_context.active_npc_ids)
+    if listeners is None:  # `_apply_group` finds them once and passes them in
+        listeners = _addressed_listeners(rnd, resp)
     if not listeners:
         return
     if rnd.idle and idle.CHAIN_MAX > 0 and _idle_chain >= idle.CHAIN_MAX:
@@ -1951,8 +2061,7 @@ def _wake_named_listeners(rnd: _Round, resp: AgentResponse) -> None:
                     resp.agent_id, listeners, _idle_chain)
         return
     now = time.monotonic()
-    for key in [k for k, t in _recent_directed.items() if now - t > DIRECTED_DEDUPE_SECONDS]:
-        del _recent_directed[key]  # keep the table small
+    _prune_recent(_recent_directed)  # keep the table small
     for listener in listeners:
         text = event_kinds.clip(f'{resp.agent_id} said to you: "{resp.utterance}"')
         _wake_board.post(listener, "spoken_to", resp.agent_id, text)
@@ -2162,10 +2271,13 @@ async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentR
     response_ts = _game_clock.now()
     for resp in responses:
         if resp.utterance:
+            # Said to an NPC by name, or to nobody in particular? An idle round's line of the second kind is heard by those near.
+            addressed = _addressed_listeners(rnd, resp)
+            heard_by = _spontaneous_hearers(rnd, resp, addressed)
             if deferred:
                 _own_lines.register(
                     rnd.turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
-                    listeners=tuple(ctx.active_npc_ids),
+                    listeners=tuple(ctx.active_npc_ids), heard_by=tuple(heard_by),
                     felt=_felt_vector(_harmonic_state, resp.agent_id))
             else:
                 _accumulator.record_agent_output(
@@ -2173,11 +2285,15 @@ async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentR
                 key = await _write_utterance_memory(resp.agent_id, resp.utterance, response_ts)
                 if key:
                     resp.utterance_key = key
+                await _remember_heard_line(resp.agent_id, resp.utterance, heard_by, response_ts)
             # The NPCs fired after this one hear it now (Ken, 2026-12-19: a conversation, not serial monologues), whether or
             # not Falcon has settled it: a deferred line is not in the shared timeline yet, and a crisis hides the timeline.
             rnd.said.append({"role": resp.agent_id, "content": resp.utterance})
             _note_npc_speech()
-            _wake_named_listeners(rnd, resp)
+            _recent_spoken[_line_key(resp.agent_id, resp.utterance)] = time.monotonic()
+            _prune_recent(_recent_spoken)
+            _wake_named_listeners(rnd, resp, addressed)
+            _wake_hearers(rnd, resp, heard_by)
 
         _scheduler.record_action(resp.agent_id)
         # Extract SetCurrentTask (from acts, or legacy actions) -> persist as active_task
@@ -2357,6 +2473,9 @@ async def _commit_lines(wait: bool) -> None:
         shown = text + CUT_OFF_MARK if line.status == "cut_off" else text
         _accumulator.record_agent_output(line.agent_id, shown, felt=line.felt, unsaid=line.unsaid)
         await _write_utterance_memory(line.agent_id, text, line.game_ts)
+        # A line said to nobody in particular was heard by those near: they remember it as far as it was spoken (it cut off
+        # ends in the dash for them too).
+        await _remember_heard_line(line.agent_id, text, list(line.heard_by), line.game_ts, shown=shown)
         await _propagate_disclosures(
             [AgentResponse(agent_id=line.agent_id, utterance=text)], list(line.listeners))
 

@@ -755,6 +755,29 @@ class EventAccumulator:
             {"role": agent_id, "content": text}
         )
 
+    def record_heard_line(
+        self,
+        speaker: str,
+        text: str,
+        hearers: "list[str]",
+        harmonic_state: "HarmonicState | None" = None,
+    ) -> None:
+        """Record a line an NPC said to nobody in particular into the dialogue history of each NPC that heard it.
+
+        The same shape as a player's overheard line (`record_player_input`): a private `user` entry, attributed, with
+        felt_at_receiving (how it landed for THAT hearer). The shared timeline is not touched: the speaker's own record
+        of the line (`record_agent_output` / `record_npc_speech`) already put it there. The speaker never hears itself.
+        """
+        for name in hearers:
+            if name == speaker or self._is_non_agent(name):
+                continue
+            entry: dict = {"role": "user", "content": f"{speaker} said: {text}"}
+            if harmonic_state is not None:
+                felt = _felt_vector(harmonic_state, name)
+                if felt:
+                    entry["felt_at_receiving"] = felt
+            self._get_or_create_buffer(name).dialogue_history.append(entry)
+
     def record_player_input(
         self,
         text: str,
