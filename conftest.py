@@ -20,6 +20,7 @@ def _reset_round_policy_state():
         if routes is not None:
             routes._fire_log.reset()
             routes._wake_board.reset()
+            routes._presence.reset()
             routes._wake_detector.reset()
             routes._identity_retry_after.clear()
             routes._active_round = None

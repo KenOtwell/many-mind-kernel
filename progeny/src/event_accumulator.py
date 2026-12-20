@@ -200,6 +200,9 @@ class TurnContext:
     # Where the player is (EventAccumulator.current_location): the fallback for a turn whose own tick carried no `location`
     # event. Empty for callers that never set it.
     location: str = ""
+    # One sentence saying the player is GONE (progeny/src/closing_line.py presence_sentence), set by the caller for the NPCs a call is for; shown in
+    # the tick-fresh layer as `player_status`. "" when the player is here (the frame in `player` says who he is).
+    player_status: str = ""
 
 
 class EventAccumulator:

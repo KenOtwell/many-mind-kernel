@@ -65,6 +65,7 @@ from progeny.src import identity_kernel
 from progeny.src import affordances as affordances_mod
 from progeny.src import conversation_partner
 from progeny.src import event_kinds
+from progeny.src import closing_line
 from progeny.src import idle
 from progeny.src import recall_shadow
 from progeny.src import round_policy
@@ -152,6 +153,9 @@ _fire_log = round_policy.FireLog()
 # Wake events (progeny/src/wakes.py): what has happened that an NPC may react to, pending until it fires, and the
 # detector that finds the edges in the scene tick by tick. A wake makes an NPC eligible; the round policy still chooses.
 _wake_board = wakes.WakeBoard()
+# Which NPCs know the player is GONE (progeny/src/wakes.py PresenceBoard): a standing state set by `player_left`, cleared by `player_entered`,
+# by hearing the player and by a session reset. An idle turn shows it as one sentence (fresh layer and closing line).
+_presence = wakes.PresenceBoard()
 # Identity lookups run every tick now (the wake detector needs to know who is named), so a lookup that fails is not
 # tried again for this long.
 IDENTITY_RETRY_SECONDS = 30.0
@@ -947,6 +951,18 @@ async def _bootstrap_identities(agent_ids: list[str]) -> None:
 # Per-group pipeline: prompt → LLM → expand
 # ---------------------------------------------------------------------------
 
+def _closing_note(agent_id: str, ctx: TurnContext) -> closing_line.AgentNote:
+    """What an idle NPC's closing line is made from: its news as it will be shown, its task, its last line and how long ago it fired, and
+    whether it knows the player is gone. Reads live state: call under _pipeline_lock."""
+    buf = _accumulator._agent_buffers.get(agent_id)
+    news = [(w.kind, w.text + (f" (x{w.count})" if w.count > 1 else ""))
+            for w in _wake_board.pending(agent_id) if not w.silent and w.text]
+    last = next((str(m.get("content", "")) for m in reversed(buf.memory.verbatim) if m.get("role") == "assistant"), "") if buf else ""
+    return closing_line.AgentNote(
+        agent_id=agent_id, wakes=news, task=(buf.active_task if buf else "") or "", last_line=last,
+        last_age=_fire_log.since(agent_id), player_name=ctx.player.get("name", ""), gone_from=_presence.gone_from(agent_id))
+
+
 def _build_group_messages(
     group: DispatchGroup,
     turn_context: TurnContext,
@@ -987,8 +1003,16 @@ def _build_group_messages(
         npc_affordances[scheduled.agent_id] = affordances_mod.for_agent(kernel, registration)
         allowed[scheduled.agent_id] = frozenset(npc_affordances[scheduled.agent_id]["commands"])
 
+    # An idle turn ends with a line saying what is happening NOW (progeny/src/closing_line.py), and while the player is gone the
+    # fresh layer says so too (measured: both places beat either). Player turns keep the generic instruction.
+    closing, call_ctx = None, turn_context
+    if idle and closing_line.ENABLED:
+        notes = [_closing_note(s.agent_id, turn_context) for s in group.agents if s.tier < 3]
+        closing = closing_line.closing_line(notes) or None
+        if notes and all(n.gone_from is not None for n in notes):
+            call_ctx = dc_replace(turn_context, player_status=closing_line.presence_sentence(notes[0].player_name, notes[0].gone_from))
     messages = prompt_formatter.build_prompt(
-        turn_context, group.agents, all_active_npc_ids,
+        call_ctx, group.agents, all_active_npc_ids,
         harmonic_state=_harmonic_state,
         emotional_deltas=emotional_deltas,
         fact_pool=_fact_pool,
@@ -1002,6 +1026,7 @@ def _build_group_messages(
         wakes=wake_items,
         round_lines=round_lines,
         idle=idle,
+        closing=closing,
     )
     return messages, allowed, {"upto": shown_upto, "wakes": wake_ids}
 
@@ -1220,6 +1245,7 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         _fire_log.reset()   # nobody has fired in the new session
         _wake_detector.reset()  # the next view of the scene is a baseline again
         _wake_board.reset()
+        _presence.reset()
         _reset_heartbeat()
         if _recall_shadow is not None:
             _recall_shadow.habituation.reset()
@@ -1401,6 +1427,10 @@ def _apply_posting(posting: wakes.Posting) -> None:
         if holders:
             logger.info("Wake resolved (%s %s) for %s", posting.kind, posting.subject, holders)
         return
+    if posting.kind == "player_left":
+        _presence.left(posting.agent_id, posting.subject)   # a standing state: it outlives the wake, which is shown once
+    elif posting.kind == "player_entered":
+        _presence.returned(posting.agent_id)
     if posting.kind == "spoken_to":
         # The game reports a line when it is played. If this server already woke the listener with the same line (it
         # was generated here and named the listener), that is the same news, not a second wake.
@@ -1500,6 +1530,7 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
     # Hearing the player makes an NPC eligible even if this round does not fire it. The reason is silent: the words are
     # the turn's input and its history already, so it is cleared when the NPC fires but never shown as news.
     for hearer in hearers:
+        _presence.returned(hearer)  # he is here and talking
         _wake_board.post(hearer, "player_spoke", _accumulator.player_name or "player", "", silent=True)
     _idle_chain = 0  # the player spoke: NPCs may answer one another again
 

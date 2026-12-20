@@ -359,3 +359,29 @@ class WakeBoard:
 
     def reset(self) -> None:
         self._pending.clear()
+
+
+class PresenceBoard:
+    """Whether each NPC knows the player is GONE (Ken, 2026-12-20): a standing state, not an event.
+
+    A wake is shown once and cleared; the player staying away is not. So the NPC that was told "the player has left X" (a `player_left`
+    wake) holds that until the player comes back into its cell (`player_entered`), speaks within its hearing, or the session resets.
+    Per NPC, because one that follows the player never lost him. Prompts show it as one sentence (progeny/src/closing_line.py) in the
+    fresh layer and the closing line: measured, a bare flag did nothing and the sentence in both places did most.
+    """
+
+    def __init__(self) -> None:
+        self._gone: dict[str, str] = {}
+
+    def left(self, agent_id: str, place: str = "") -> None:
+        self._gone[agent_id] = place or ""
+
+    def returned(self, agent_id: str) -> None:
+        self._gone.pop(agent_id, None)
+
+    def gone_from(self, agent_id: str) -> Optional[str]:
+        """None when the player is here (or not known to be gone); else the place he left ("" when it is not known)."""
+        return self._gone.get(agent_id)
+
+    def reset(self) -> None:
+        self._gone.clear()

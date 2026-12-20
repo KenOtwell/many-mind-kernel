@@ -116,6 +116,8 @@ hostile creatures or people in range ("Bear x2" = two of them). Everyone present
 react to it as your agent would.
     player: who the player is: name (once the game has reported it) and sex. "The player" in \
 these instructions and in the scene is this person.
+    player_status (only when the player is not here): says the player has left and cannot see or hear you. Then nobody is there to \
+greet, look at or talk to but the NPCs in present_npcs.
     shared_recent: the latest lines NPCs said, newest last. An entry marked just_said is being \
 said right now by an NPC who spoke a moment before you: you hear it as it is said, it may be cut \
 off, and you may answer it or let it pass, as your agent would.
@@ -231,6 +233,18 @@ INSTRUCTION_PROMPT = (
     "For each agent listed, produce a response appropriate to their tier "
     "and current situation. Return only valid JSON matching the response format."
 )
+
+
+def instruction_with(closing: str | None) -> str:
+    """The closing instruction, with an idle turn's closing line (progeny/src/closing_line.py) in front of its last sentence.
+
+    What the end of the prompt says is happening now pulls the reply (measured), so the line goes last, right before "Return only
+    valid JSON". Without one the instruction is the generic text.
+    """
+    if not closing:
+        return INSTRUCTION_PROMPT
+    head, sep, tail = INSTRUCTION_PROMPT.partition("Return only valid JSON")
+    return f"{head}{closing.strip()} {sep}{tail}"
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +372,11 @@ def build_prompt(
     wakes: dict[str, list[dict[str, Any]]] | None = None,
     idle: bool = False,
     round_lines: list[dict[str, str]] | None = None,
+    closing: str | None = None,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    closing is an idle turn's closing line ("Right now: ..."), put in front of the last sentence of the instruction (instruction_with).
 
     round_lines are the lines the NPCs fired before this group have already decided to say in the same round, as
     {"role": agent_id, "content": text}. They are shown in `shared_recent` marked `just_said`, so a later NPC hears what is
@@ -409,7 +426,7 @@ def build_prompt(
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
             unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines,
         )
-        rest = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
+        rest = json.dumps(data_payload, indent=None) + "\n\n" + instruction_with(closing)
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": stable_prefix},
@@ -436,7 +453,7 @@ def build_prompt(
                 data_payload = {**data_payload, "group_context": merged_gc}
         except (json.JSONDecodeError, TypeError):
             pass  # Fall back to separate if parsing fails
-    user_content = json.dumps(data_payload, indent=None) + "\n\n" + INSTRUCTION_PROMPT
+    user_content = json.dumps(data_payload, indent=None) + "\n\n" + instruction_with(closing)
 
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -706,6 +723,10 @@ def _build_group_context_fresh(
     # change from tick to tick (the stable layer must stay byte-identical for prefix reuse).
     if ctx.situation:
         group["combat"] = dict(ctx.situation)
+
+    # The player is gone (a standing state, set per call by the caller): in the fresh layer, next to the turn, where it was measured to work.
+    if ctx.player_status:
+        group["player_status"] = ctx.player_status
 
     return group
 
