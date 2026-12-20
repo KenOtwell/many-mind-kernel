@@ -163,7 +163,7 @@ class TestFormatAgentResponses:
             actions=[{"command": "Attack", "target": "Bandit"}],
         )
         assert len(lines) == 2
-        assert lines[0].response_type == "dialogue"
+        assert lines[0].response_type == "ScriptQueue"
         assert lines[1].response_type == "command"
 
     def test_unknown_command_dropped(self):
@@ -195,9 +195,9 @@ class TestFormatTurnResponse:
             },
         ]
         wire = format_turn_response(responses)
-        assert "Lydia|dialogue|I am sworn to carry your burdens.\r\n" in wire
+        assert "Lydia|ScriptQueue|I am sworn to carry your burdens.////\r\n" in wire
         assert "Lydia|command|Follow@Player\r\n" in wire
-        assert "Belethor|dialogue|Do come back.\r\n" in wire
+        assert "Belethor|ScriptQueue|Do come back.////\r\n" in wire
 
     def test_empty_responses(self):
         assert format_turn_response([]) == ""

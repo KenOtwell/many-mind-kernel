@@ -43,7 +43,7 @@ class TestActsReachTheWire:
             "acts": _acts({"name": "PlaySong", "arguments": {"target": "Ragnar the Red"}}),
         }])
         assert wire == (
-            "Deem-Ja|dialogue|A song, then.\r\n"
+            "Deem-Ja|ScriptQueue|A song, then.////\r\n"
             "Deem-Ja|command|PlaySong@Ragnar the Red\r\n"
         )
 
@@ -106,7 +106,7 @@ class TestActsReachTheWire:
             acts=_acts({"name": "Talk", "arguments": {"target": "Player"}}),
         )
         assert [(line.response_type, line.content) for line in lines] == [
-            ("dialogue", "Hm."),
+            ("ScriptQueue", "Hm.////"),
             ("command", "Talk@Player"),
             ("command", "SetBehavior@Mood@3"),
         ]

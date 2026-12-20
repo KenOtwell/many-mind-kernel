@@ -9,22 +9,24 @@ xVASynth v3 API:
   POST /loadModel  - load a voice model (once per voice type)
   POST /synthesize - generate WAV from text
 
-Voice model mapping: NPC voice type -> xVASynth voiceId.
-The SKSE plugin sends voice type info via addnpc events. For now,
-we use a default voice (MaleNord) and build the mapping over time.
+Voice choice per NPC: resolve_voice() uses a voice made for the character, else the Bethesda
+voicetype, else gender and race (from addnpc), else a default (MaleNord).
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import time
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 import numpy as np
+
+from falcon.src import speech_audio
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +41,11 @@ XVASYNTH_MODELS_DIR = os.environ.get(
     r"C:\Users\Ken\Projects\xVASynth v3.0.0\v3.0.0\resources\app\models\skyrim",
 )
 
-# Soundcache: diagnostic copies of generated WAVs (not played in-game). The
-# in-game playback path is `AIAGENT_VOICE_DIR / <voicetype> / <voicetype>.wav`
-# (see voice_placeholder_path); soundcache survives as a debug artifact so the
-# files can be opened in a media player to verify synth quality offline.
-SOUNDCACHE_DIR = os.environ.get(
-    "SOUNDCACHE_DIR",
-    r"C:\Users\Ken\Projects\xVASynth v3.0.0\v3.0.0\resources\app\soundcache",
-)
+# Soundcache: where generated WAVs go, named `<md5 of the wire text>.wav`. Falcon serves this folder at
+# `<prefix>/soundcache/<md5>.wav`: the CHIM plugin downloads the audio of each ScriptQueue line from there
+# and plays it itself (see speech_audio.py). It was `xVASynth\resources\app\soundcache` and a debug-only
+# copy until 2026-12-20; set SOUNDCACHE_DIR or FALCON_SOUNDCACHE_DIR to move it.
+SOUNDCACHE_DIR = str(speech_audio.default_cache_dir())
 
 # AIAgent voice replacement directory — the path SKSE actually reads from
 # when AIAgent.esp dialogue triggers. CHIM's SKVA Synth plugin POSTs vanilla
@@ -59,15 +58,107 @@ AIAGENT_VOICE_DIR = os.environ.get(
     r"C:\Modlists\PandasSovngarde\mods\AIAgent\Sound\Voice\AIAgent.esp",
 )
 
-# Default voice for NPCs without a specific mapping
+# Voice for an NPC nothing else matches (and for a male of unknown race)
 DEFAULT_VOICE_ID = "sk_malenord"
 
 # Track which model is currently loaded (xVASynth loads one at a time)
 _current_model: Optional[str] = None
 
-# NPC name -> voiceId mapping (populated from addnpc data or manual config)
-# TODO: Build this from addnpc voice type data when available
+# NPC name -> voiceId: explicit choices (set_npc_voice) beat everything resolve_voice infers.
 _npc_voice_map: dict[str, str] = {}
+
+# Set by the routes at startup: NPC name -> {"gender": "female", "race": "Argonian"}, the facts the game
+# sends in `addnpc`. Left None where there is no accumulator (tests, scripts).
+voice_hints: Optional[Callable[[str], dict]] = None
+
+# Race -> the xVASynth voices that sound like it, per gender, best first. A key is matched as a substring
+# of the race with everything but letters removed and lowercased, so "Dark Elf", "DarkElf" and "Dunmer"
+# all find the dark elves, and "Nord Vampire" is a vampire before it is a Nord. Only voices that are
+# installed are used (voice_exists).
+_RACE_VOICES: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (("vampire",), ("sk_malevampire",), ("sk_femalevampire",)),
+    (("argonian",), ("sk_maleargonian",), ("sk_femaleargonian",)),
+    (("khajiit",), ("sk_malekhajiit",), ("sk_femalekhajiit",)),
+    (("orc", "orsimer"), ("sk_maleorc",), ("sk_femaleorc",)),
+    (("darkelf", "dunmer"), ("sk_maledarkelfcommoner", "sk_maledarkelfcynical"), ("sk_femaledarkelf",)),
+    (("highelf", "altmer", "woodelf", "bosmer"), ("sk_maleelfhaughty",), ("sk_femaleelfhaughty",)),
+    (("nord",), ("sk_malenord",), ("sk_femalenord",)),
+    (("breton", "imperial", "redguard"), ("sk_malecommoner",), ("sk_femalecommoner",)),
+)
+_FEMALE_FALLBACK = "sk_femalecommoner"
+
+_exists_cache: dict[tuple[str, str], bool] = {}
+_chosen_logged: dict[str, str] = {}
+
+
+def _slug(text: str) -> str:
+    """Lowercase letters and digits only: "Dark Elf" -> "darkelf", "Deem-Ja" -> "deemja"."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def voice_exists(voice_id: str) -> bool:
+    """True if xVASynth has this voice installed (weights and JSON sidecar). Cached per models folder."""
+    key = (XVASYNTH_MODELS_DIR, voice_id)
+    found = _exists_cache.get(key)
+    if found is None:
+        found = Path(f"{_model_path_no_ext(voice_id)}.pt").exists() and Path(_model_json_path(voice_id)).exists()
+        _exists_cache[key] = found
+    return found
+
+
+def _voices_for_race(gender: str, race: str) -> list[str]:
+    """Candidate voices for a gender ("male"/"female") and a race name, best first."""
+    female = gender.strip().lower().startswith("f")
+    male = gender.strip().lower().startswith("m")
+    if not (female or male):
+        return []
+    race_slug = _slug(race)
+    for keys, male_voices, female_voices in _RACE_VOICES:
+        if any(key in race_slug for key in keys):
+            return list(female_voices if female else male_voices)
+    return []
+
+
+def resolve_voice(npc_name: str, voicetype: Optional[str] = None, gender: str = "", race: str = "") -> str:
+    """Pick an installed xVASynth voice for an NPC, from the most specific knowledge to the least.
+
+    1. An explicit choice (set_npc_voice).
+    2. A voice made for this very character: the name, or its first word, is a model ("Serana" ->
+       sk_serana, "Ulfric Stormcloak" -> sk_ulfric).
+    3. The Bethesda voicetype the game uses for the NPC (CHIM's /vsx.php upload): "maleeventoned" ->
+       sk_maleeventoned.
+    4. Gender and race from `addnpc` (see _RACE_VOICES).
+    5. Gender alone; else DEFAULT_VOICE_ID.
+    Whatever is not installed is skipped, so this always returns a voice that can load, unless even the
+    default is missing (the load then fails as it always did).
+    """
+    explicit = _npc_voice_map.get(npc_name)
+    if explicit:
+        return explicit
+
+    candidates: list[tuple[str, str]] = []
+    words = (npc_name or "").split()
+    full_slug = _slug(npc_name)
+    first_slug = _slug(words[0]) if words else ""
+    for slug in dict.fromkeys(s for s in (full_slug, first_slug) if s):
+        candidates.append((f"sk_{slug}", "character"))
+    if voicetype:
+        candidates.append((f"sk_{_slug(voicetype)}", "voicetype"))
+    for voice_id in _voices_for_race(gender, race):
+        candidates.append((voice_id, "race"))
+    if gender.strip().lower().startswith("f"):
+        candidates.append((_FEMALE_FALLBACK, "gender"))
+
+    chosen, basis = DEFAULT_VOICE_ID, "default"
+    for voice_id, why in candidates:
+        if voice_exists(voice_id):
+            chosen, basis = voice_id, why
+            break
+    if _chosen_logged.get(npc_name) != chosen:
+        _chosen_logged[npc_name] = chosen
+        logger.info("Voice for %s: %s (%s; voicetype=%s gender=%s race=%s)",
+                    npc_name, chosen, basis, voicetype or "?", gender or "?", race or "?")
+    return chosen
 
 
 # Skyrim's voice engine reads voice files at this sample rate. xVASynth
@@ -174,13 +265,19 @@ def _model_json_path(voice_id: str) -> str:
     return str(Path(XVASYNTH_MODELS_DIR) / f"{voice_id}.json")
 
 
-def get_voice_id(npc_name: str) -> str:
-    """Get the xVASynth voiceId for an NPC.
+def get_voice_id(npc_name: str, voicetype: Optional[str] = None) -> str:
+    """Get the xVASynth voiceId for an NPC (see resolve_voice).
 
-    Checks the NPC voice map first, then falls back to default.
-    Voice IDs are like 'sk_malenord', 'sk_femalecommoner', 'sk_serana'.
+    Voice IDs are like 'sk_malenord', 'sk_femalecommoner', 'sk_serana'. Gender and race come from
+    `voice_hints` when the routes have set it.
     """
-    return _npc_voice_map.get(npc_name, DEFAULT_VOICE_ID)
+    hints: dict = {}
+    if voice_hints is not None:
+        try:
+            hints = voice_hints(npc_name) or {}
+        except Exception:
+            logger.exception("voice_hints failed for %s", npc_name)
+    return resolve_voice(npc_name, voicetype, hints.get("gender", ""), hints.get("race", ""))
 
 
 def set_npc_voice(npc_name: str, voice_id: str) -> None:
@@ -251,6 +348,7 @@ async def synthesize(
     npc_name: str,
     text: str,
     output_path: str,
+    voicetype: Optional[str] = None,
 ) -> Optional[str]:
     """Synthesize speech for an NPC and save to the given path.
 
@@ -260,6 +358,7 @@ async def synthesize(
         output_path: Absolute path where the WAV should be written. Caller
             decides whether this is the SKSE placeholder path (in-game
             playback) or a soundcache diagnostic path (offline only).
+        voicetype: The NPC's Bethesda voicetype, if known (helps pick the voice).
 
     Returns:
         Absolute path to the generated WAV file, or None on failure.
@@ -267,7 +366,7 @@ async def synthesize(
     if not text or not text.strip():
         return None
 
-    voice_id = get_voice_id(npc_name)
+    voice_id = get_voice_id(npc_name, voicetype)
     chars = len(text)
 
     # Load model if needed (and the .json sidecar that sets self.base_emb)
@@ -341,51 +440,43 @@ async def synthesize(
 async def synthesize_responses(
     responses: list[dict],
     voicetypes: Optional[dict[str, str]] = None,
+    on_line=None,
 ) -> dict[str, Optional[str]]:
     """Synthesize audio for all agent responses that have utterances.
 
-    Writes WAVs to soundcache for offline verification only. The previous
-    behavior (writing to AIAgent.esp/<voicetype>/<voicetype>.wav) broke
-    CHIM's own canned dialogue audio without enabling LLM dialogue audio,
-    and Procmon confirmed SKSE does not read that path per dialogue line.
-    A working in-game delivery path is still TBD.
+    Each WAV is written to `SOUNDCACHE_DIR/<md5 of the wire text>.wav`: the CHIM plugin hashes the text of
+    every ScriptQueue line it receives and downloads exactly that file from Falcon (speech_audio.py). The
+    text is the utterance as `speech_audio.speech_text` renders it, which is what the wire carries.
 
     Args:
         responses: List of AgentResponse dicts.
-        voicetypes: Optional mapping of agent_id -> Bethesda voicetype
-            (e.g. "maleeventoned"). Sourced from tick_accumulator's
-            registry, which is populated by SKVA's /vsx.php POSTs.
+        voicetypes: Optional mapping of agent_id -> Bethesda voicetype (e.g. "maleeventoned"), from the
+            tick accumulator's registry (SKVA's /vsx.php POSTs). One input to the voice choice.
+        on_line: Optional callable(key, path_or_None) run as each line finishes (or fails), so a download
+            waiting for that line is released without waiting for the rest of the turn.
 
     Returns:
         Dict mapping agent_id -> output WAV path (or None if synth failed).
     """
-    voicetypes = voicetypes or {}
     results: dict[str, Optional[str]] = {}
 
     for resp in responses:
         agent_id = resp.get("agent_id", "Unknown")
-        utterance = resp.get("utterance")
+        utterance = speech_audio.speech_text(resp.get("utterance") or "")
 
         if not utterance:
             continue
 
-        # DISABLED: writing to AIAgent.esp/<voicetype>/<voicetype>.wav broke
-        # CHIM's own canned dialogue audio (NPC mouths moved, no sound).
-        # Procmon also confirmed SKSE does NOT read this path per dialogue
-        # line. Until we find the real delivery mechanism, everything goes
-        # to soundcache for offline verification only.
-        #
-        # The voicetype lookup still happens — used in the filename so the
-        # diagnostic WAVs are grouped by voicetype for easier inspection.
-        voicetype = voicetypes.get(agent_id) or "unknown"
-        import hashlib
-        text_hash = hashlib.md5(utterance.encode()).hexdigest()[:8]
-        output_path = str(
-            Path(SOUNDCACHE_DIR) / f"{agent_id}_{voicetype}_{text_hash}.wav"
-        )
+        key = speech_audio.audio_key(utterance)
+        output_path = str(Path(SOUNDCACHE_DIR) / f"{key}.wav")
 
-        wav_path = await synthesize(agent_id, utterance, output_path)
+        wav_path = await synthesize(agent_id, utterance, output_path, voicetype=(voicetypes or {}).get(agent_id))
         results[agent_id] = wav_path
+        if on_line is not None:
+            try:
+                on_line(key, wav_path)
+            except Exception:
+                logger.exception("TTS on_line callback failed for %s", key)
 
     return results
 

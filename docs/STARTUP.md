@@ -37,7 +37,7 @@ Machines are addressed by **router DNS names** (each has a DHCP-reserved address
 ## Launch order
 
 1. **Qdrant** (Falcon): `.\launch-qdrant2.ps1` — refuses to start a second copy, loads the key, pins the process to CCD1 (logical processors 16–31, the 32 MB-L3 CCD) so CCD0 (96 MB V-cache) stays free for Skyrim. Dashboard: `http://localhost:6433/dashboard` (it has an API-key field; use the key from the file above).
-2. **Voice** (Falcon): `.\launch-voiceTTS.ps1` — starts xVASynth on CCD1, refuses a second copy. (`restartVoice.ps1` is the manual restart variant.) Optional for a test: Falcon delivers the text line without it, and synthesis now runs in the background AFTER the line is queued. The WAVs go only to the diagnostic `soundcache` folder; whether the game plays generated audio is still unconfirmed (P0), and every NPC uses the default voice `sk_malenord` until an NPC-to-voice map exists.
+2. **Voice** (Falcon): `.\launch-voiceTTS.ps1` — starts xVASynth on CCD1, refuses a second copy. (`restartVoice.ps1` is the manual restart variant.) **Required to hear NPCs** (changed 2026-12-20): the CHIM plugin downloads each line's WAV from Falcon (`<prefix>/soundcache/<md5 of the text>.wav`) and plays it itself. Falcon sends the text first and runs synthesis after, and holds the plugin's download until the file exists. Without xVASynth the NPC's text is delivered and nothing is heard. Speech playback was heard in the game on 2026-12-20 (`speak_probe`). Each NPC's voice is chosen from its name, voicetype, gender and race (`falcon/src/tts.py` `resolve_voice`); the Falcon log line `Voice for <NPC>: ...` says what was picked and why. Per-NPC voices are not yet heard in the game.
 3. **Progeny** (Beelink): `./launch-progeny.sh [QDRANT_HOST]` — starts llama-server and Progeny. Qdrant defaults to `Falcon.kenos.one:6433` (override with `.env` or the argument; `QDRANT_PORT` overrides the port). NOTE: the script still launches Mistral Nemo 12B with `LLM_PROFILE=mistral-nemo`; the model choice from the bake-off is not applied yet (see Living Doc, open decisions). It warns if Qdrant is unreachable.
 4. **Falcon**: `.\launch-falcon.ps1` — loads `.env`, sets the Progeny address (default `Progeny.kenos.one`) and the Qdrant host/port/key (defaults: this PC, 6433), logs to `falcon-<timestamp>.log`. Wait ~12 s for model loading.
 5. **Skyrim** — launch from MO2 at `C:\Modlists\PandasSovngarde`. AIAgent + Papyrus mods enabled; `AIAgent.ini` at `mods\AIAgent\SKSE\Plugins\AIAgent.ini` → `SERVER=127.0.0.1 PORT=8000 PATH=/comm.php POLINT=1`. After loading a save `active_npcs` should climb in Falcon's health.
@@ -89,7 +89,7 @@ Nothing in Progeny, the queue frames, the scene poller or the new Papyrus handle
 
 1. Start Qdrant, then xVASynth (optional), then Progeny (Beelink; `launch-progeny.sh` has never been run for real), then Falcon. Check both `/health` endpoints.
 2. Deploy the compiled handler: build `papyrus/MMKSetBehavior.psc` (Living Doc, "Papyrus Build Toolchain"; add the PapyrusUtil, PowerOfThree's Papyrus Extender and Bard Instrumentals source folders to the import list) and copy the `.pex` over `C:\Modlists\PandasSovngarde\mods\AIAgent\Scripts\MMKSetBehavior.pex` (keep the old one as `.ORIGINAL`). Not needed for plain dialogue; needed for `PlaySong`, `FreeRoam` and the scene poller.
-3. Load a save and talk to one NPC. Expect text and subtitle; audio is the open question (P0).
+3. **Speech first, with no Progeny**: stand near an NPC CHIM has registered and run `python scripts\speak_probe.py <NPC name> "Welcome, friend."` (xVASynth and Falcon running). **Verified 2026-12-20:** the plugin asks for `//soundcache/<md5>.wav` and plays what Falcon serves. Falcon's log shows `Audio request: <path>` and `Audio served`; if it shows `Unrecognised request: GET <path>` or `no such file`, that line is what to send back. The plugin's `AIAgent.log` (`Documents\My Games\Skyrim VR\SKSE\AIAgent.log`) should show `[SpeakManager] Queueing new line`, `DownloadAndPlay`, `Loading WAV`. Then load a save and talk to one NPC for real.
 4. Probe the game-side commands without Progeny: Falcon queues a `just_say` payload and the game takes it on its next poll. PowerShell, Falcon on :8000 (the same snippet is in the header of `papyrus/MMKSetBehavior.psc`):
    ```powershell
    $l = "just_say|0|0|Lisette|command|PlaySong@Lute`r`n"   # also: FreeRoam, SceneWatch@on, Follow@Player, WaitHere
@@ -98,6 +98,11 @@ Nothing in Progeny, the queue frames, the scene poller or the new Papyrus handle
    ```
    A `[MMK] ...` notification proves custom commands reach Papyrus (the fallback is in the `.psc` header if not).
 5. After the session read `falcon-<timestamp>.log`: the `SKSE payload: _speech` and `infonpc_close` lines say what the DLL's `listener` is and when canned NPC lines fire; `Turn response queued` lines show what went to the game; `scene_age_s` on `/health` shows whether the poller reports.
+
+**Reminders for this session:**
+* **Player sex is hard-wired to `male`** in every prompt until it is fixed (Living Doc, 2026-12-20 Falcon entry, "OPEN, DO NOT FORGET"). If the player character is female, put `MMK_PLAYER_SEX=female` in Progeny's `.env` for now. The real fix is the scene poller reporting `GetSex()`.
+* Suggested Progeny settings for the first session (WARP-Progeny's advice): `MMK_IDLE_HEARTBEAT_SECONDS=20`, `MMK_IDLE_CHAIN_MAX=4`. Switches if something misbehaves: `MMK_IDLE_OVERHEAR=0`, `MMK_IDLE_CLOSING_LINE=0`, `MMK_ABSENT_AFTER_LISTS=0`.
+* Falcon now drops generated speech that is queued but not yet taken by the game when you speak, and reports it to Progeny as never spoken; look for `Dropped N queued line(s)` in Falcon's log.
 
 Order does not have to match between machines: an older Progeny only logs warnings for Falcon's new `floor` and `settlement` frames and ignores `TickPackage.scene`; an older Falcon never sends them.
 

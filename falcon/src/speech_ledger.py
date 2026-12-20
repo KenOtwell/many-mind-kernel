@@ -128,17 +128,18 @@ class SpeechLedger:
 
     def player_spoke(self) -> None:
         """The player started talking: the line playing is cut off, later ones never get said."""
+        self._interrupt("player spoke")
+
+    def discard(self, lines: list[LineInfo]) -> None:
+        """Lines that were queued for the game but dropped before it took them: never spoken.
+
+        They were never delivered, so the ledger holds no schedule for them; each is reported
+        straight away as `never_spoken` (delivered and settled at the same moment).
+        """
         now = self._clock()
-        for line in self._pending:
-            if line.start <= now < line.end:
-                frac = (now - line.start) / (line.end - line.start)
-                self._settle(line, "cut_off", frac, now)
-            elif now < line.start:
-                self._settle(line, "never_spoken", 0.0, now)
-            else:
-                self._settle(line, "played", 1.0, line.end)
-        self._pending.clear()
-        self._set_floor(True, "player spoke", now)
+        for info in lines:
+            if info.text and info.text.strip():
+                self._settle(_Line(info=info, delivered_at=now, start=now, end=now), "never_spoken", 0.0, now)
 
     # -- outputs --------------------------------------------------------------
 
@@ -170,13 +171,29 @@ class SpeechLedger:
         return len(self._pending)
 
     def reset(self) -> None:
-        """Forget everything (a new session; nothing the old one scheduled is still playing)."""
-        self._pending.clear()
-        self._out = _Output()
-        self._floor_free = True
-        self._floor_since = self._to_wall(self._clock())
+        """A new session: nothing the old one scheduled is still playing.
+
+        The lines it drops are reported (a line estimated to be playing as `cut_off`, the rest as
+        `never_spoken`) and the floor is freed with a change frame, so a consumer that holds the old
+        session's state is told, not left believing the floor is taken. Output not yet sent is kept.
+        """
+        self._interrupt("session reset")
 
     # -- internals ------------------------------------------------------------
+
+    def _interrupt(self, reason: str) -> None:
+        """Settle everything pending as of now and free the floor."""
+        now = self._clock()
+        for line in self._pending:
+            if line.start < now < line.end:
+                frac = (now - line.start) / (line.end - line.start)
+                self._settle(line, "cut_off", frac, now)
+            elif now <= line.start:  # not begun (or begun this very instant): nothing was said
+                self._settle(line, "never_spoken", 0.0, now)
+            else:
+                self._settle(line, "played", 1.0, line.end)
+        self._pending.clear()
+        self._set_floor(True, reason, now)
 
     def _settle(self, line: _Line, status: str, fraction: float, at: float) -> None:
         self._out.settlements.append(LineSettlement(

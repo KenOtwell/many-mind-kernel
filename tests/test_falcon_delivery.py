@@ -17,7 +17,7 @@ from starlette.requests import Request
 
 from falcon.api import routes
 from falcon.src import progeny_protocol
-from falcon.src.speech_ledger import SpeechLedger
+from falcon.src.speech_ledger import LineInfo, SpeechLedger
 from falcon.src.tick_accumulator import TickAccumulator
 from shared.schemas import AgentResponse, TurnResponse
 
@@ -54,6 +54,8 @@ def fresh_state(monkeypatch):
     monkeypatch.setattr(routes, "_tick_accumulator", None)
     monkeypatch.setattr(routes, "_waiters", [])
     monkeypatch.setattr(routes, "_ledger", SpeechLedger())
+    monkeypatch.setattr(routes, "_unsent_settlements", [])
+    monkeypatch.setattr(routes, "_floor_resend", False)
     monkeypatch.setattr(routes, "_SPEECH_SETTLE_SECONDS", 0.0)
     monkeypatch.setattr(progeny_protocol, "send_tick", link.send_tick)
     monkeypatch.setattr(progeny_protocol, "send_frame", link.send_frame)
@@ -100,7 +102,7 @@ async def _finish_tts() -> None:
 
 @pytest.fixture
 def quiet_tts(monkeypatch):
-    async def synth(responses, voicetypes=None):
+    async def synth(responses, voicetypes=None, on_line=None):
         return {r["agent_id"]: "x.wav" for r in responses if r.get("utterance")}
 
     monkeypatch.setattr(routes.tts_service, "synthesize_responses", synth)
@@ -139,7 +141,7 @@ class TestTtsIsOffTheDeliveryPath:
     async def test_the_text_is_queued_while_synthesis_is_still_running(self, monkeypatch):
         gate, started = asyncio.Event(), asyncio.Event()
 
-        async def slow_synth(responses, voicetypes=None):
+        async def slow_synth(responses, voicetypes=None, on_line=None):
             started.set()
             await gate.wait()
             return {}
@@ -155,7 +157,7 @@ class TestTtsIsOffTheDeliveryPath:
         await _finish_tts()
 
     async def test_a_synthesis_failure_cannot_cost_the_line(self, monkeypatch):
-        async def boom(responses, voicetypes=None):
+        async def boom(responses, voicetypes=None, on_line=None):
             raise RuntimeError("xVASynth is down")
 
         monkeypatch.setattr(routes.tts_service, "synthesize_responses", boom)
@@ -166,7 +168,7 @@ class TestTtsIsOffTheDeliveryPath:
     async def test_turns_synthesize_one_at_a_time(self, monkeypatch):
         running = peak = 0
 
-        async def synth(responses, voicetypes=None):
+        async def synth(responses, voicetypes=None, on_line=None):
             nonlocal running, peak
             running += 1
             peak = max(peak, running)
@@ -183,7 +185,7 @@ class TestTtsIsOffTheDeliveryPath:
     async def test_a_turn_with_no_utterance_starts_no_synthesis(self, monkeypatch):
         called = []
 
-        async def synth(responses, voicetypes=None):
+        async def synth(responses, voicetypes=None, on_line=None):
             called.append(1)
             return {}
 
@@ -196,7 +198,7 @@ class TestTtsIsOffTheDeliveryPath:
     async def test_shutdown_cancels_running_synthesis(self, monkeypatch):
         started = asyncio.Event()
 
-        async def hang(responses, voicetypes=None):
+        async def hang(responses, voicetypes=None, on_line=None):
             started.set()
             await asyncio.Event().wait()
 
@@ -375,10 +377,13 @@ class TestLedgerHandOff:
         _poll()
         assert routes._ledger.floor_free
 
-    async def test_a_player_input_cuts_off_the_line_that_is_playing(self, link, accumulator, quiet_tts):
-        await routes._handle_turn_response(_turn("Lydia"))
+    async def test_a_player_input_cuts_off_the_line_that_is_playing(self, link, accumulator, quiet_tts, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr(routes, "_ledger", SpeechLedger(clock=lambda: now[0], chars_per_second=10.0))
+        await routes._handle_turn_response(_turn("Lydia"))  # "Lydia speaks.": 13 characters, 1.3 s
         _poll()
         assert not routes._ledger.floor_free
+        now[0] += 0.65  # half way through
 
         async def reply(package):
             await routes._handle_turn_response(TurnResponse(tick_id=package.tick_id))
@@ -397,7 +402,7 @@ class TestLedgerHandOff:
             wf.writeframes(b"\x00\x00" * 8000 * 3)  # 3 seconds
         delivered = asyncio.Event()
 
-        async def synth(responses, voicetypes=None):
+        async def synth(responses, voicetypes=None, on_line=None):
             await delivered.wait()  # in production the game polls while xVASynth is still working
             return {"Lydia": str(path)}
 
@@ -440,11 +445,138 @@ class TestLedgerFrames:
         await routes._pump_ledger()
         assert len(link.frames) == 1  # once per connection
 
-    async def test_a_session_reset_forgets_pending_lines(self, quiet_tts):
+    async def test_a_session_reset_forgets_pending_lines_and_says_so(self, quiet_tts):
         await routes._handle_turn_response(_turn("Lydia"))
         _poll()
         await routes.comm_endpoint(_wire_request("init|0|0|1.0", "/comm.php"))
         assert routes._ledger.floor_free and routes._ledger.pending_count == 0
+        settlements, floor = routes._ledger.poll()
+        assert [s.agent_id for s in settlements] == ["Lydia"] and floor[-1].free  # told, not silently dropped
+
+
+class TestStaleSpeech:
+    """What NPCs were about to say is stale once the player speaks: it never reaches the game."""
+
+    @staticmethod
+    def _acting_turn(agent: str, command: str):
+        from shared.schemas import Act
+        return TurnResponse(tick_id=uuid4(), responses=[AgentResponse(
+            agent_id=agent, utterance=f"{agent} speaks.",
+            acts=[Act(name=command, category="effector", arguments={"target": "Lute"})])])
+
+    async def _player_input(self, link, accumulator):
+        async def reply(package):
+            await routes._handle_turn_response(TurnResponse(tick_id=package.tick_id))
+
+        link.on_tick = reply
+        response = await asyncio.wait_for(routes.comm_endpoint_catchall(_stream_request()), 1.0)
+        return response.body.decode()  # what the released stream itself delivered (the queue head, if any)
+
+    async def test_a_queued_unsolicited_line_is_dropped_when_the_player_speaks(self, link, accumulator, quiet_tts):
+        await routes._handle_unsolicited(_turn("Hulda"))
+        delivered = await self._player_input(link, accumulator)
+        assert delivered == "" and _poll() == ""
+
+    async def test_so_is_an_older_answer_the_game_has_not_taken(self, link, accumulator, quiet_tts):
+        await routes._handle_turn_response(_turn("Lydia"))
+        await routes._handle_turn_response(_turn("Belethor"))
+        delivered = await self._player_input(link, accumulator)
+        assert delivered == "" and _poll() == ""
+
+    async def test_each_dropped_line_is_reported_never_spoken(self, link, accumulator, quiet_tts):
+        turn = _turn("Hulda", "Lydia")
+        await routes._handle_unsolicited(turn)
+        await self._player_input(link, accumulator)
+        settlements, floor = routes._ledger.poll()
+        assert sorted((s.agent_id, s.status) for s in settlements) == [
+            ("Hulda", "never_spoken"), ("Lydia", "never_spoken")]
+        assert all(s.turn_id == turn.turn_id for s in settlements) and floor == []  # the floor was never taken
+
+    async def test_commands_in_a_dropped_bundle_still_reach_the_game(self, link, accumulator, quiet_tts):
+        await routes._handle_unsolicited(self._acting_turn("Mikael", "PlaySong"))
+        left = await self._player_input(link, accumulator) + _poll()
+        assert "Mikael|command|PlaySong@Lute" in left and "|dialogue|" not in left
+
+    async def test_a_line_with_a_line_break_in_it_goes_whole(self, link, accumulator, quiet_tts):
+        turn = TurnResponse(tick_id=uuid4(), responses=[AgentResponse(agent_id="Hulda", utterance="First.\r\nSecond.")])
+        await routes._handle_unsolicited(turn)
+        delivered = await self._player_input(link, accumulator)
+        assert delivered == "" and _poll() == ""
+
+    async def test_just_say_probes_are_not_speech(self, link, accumulator, quiet_tts):
+        await routes.comm_endpoint(_wire_request("just_say|0|0|Lydia|command|FreeRoam", "/comm.php"))
+        await routes._handle_unsolicited(_turn("Hulda"))
+        delivered = await self._player_input(link, accumulator)
+        assert delivered + _poll() == "Lydia|command|FreeRoam\r\n" and _poll() == ""
+
+    async def test_the_answer_to_the_new_input_is_not_touched(self, link, accumulator, quiet_tts):
+        await routes._handle_unsolicited(_turn("Hulda"))
+        task, tick = await _held(link, accumulator)  # the purge ran as the input arrived
+        await routes._handle_turn_response(_turn("Lydia", tick_id=tick.tick_id))
+        assert b"Lydia" in (await asyncio.wait_for(task, 1.0)).body
+        assert _poll() == ""
+
+    async def test_lines_the_game_already_took_are_not_dropped(self, link, accumulator, quiet_tts):
+        await routes._handle_unsolicited(_turn("Hulda"))
+        assert "Hulda" in _poll()  # taken by the game
+        await routes._handle_unsolicited(_turn("Lydia"))
+        await self._player_input(link, accumulator)
+        settlements, _ = routes._ledger.poll()
+        assert {(s.agent_id, s.status) for s in settlements} >= {("Lydia", "never_spoken")}
+        assert _poll() == ""
+
+    async def test_a_session_reset_drops_queued_speech(self, quiet_tts):
+        await routes._handle_unsolicited(_turn("Hulda"))
+        await routes.comm_endpoint(_wire_request("init|0|0|1.0", "/comm.php"))
+        assert _poll() == ""
+        settlements, _ = routes._ledger.poll()
+        assert [(s.agent_id, s.status) for s in settlements] == [("Hulda", "never_spoken")]
+
+    def test_without_dialogue_helper(self):
+        wire = routes.WireText("A|dialogue|Hi.\r\nA|command|Follow@Player\r\nB|dialogue|Yo.\r\nB|SetBehavior|x\r\n")
+        wire.answers = uuid4()
+        rest = routes._without_dialogue(wire)
+        assert str(rest) == "A|command|Follow@Player\r\nB|SetBehavior|x\r\n" and rest.answers == wire.answers
+        assert routes._without_dialogue(routes.WireText("A|dialogue|Hi.\r\n")) is None
+
+
+class TestSettlementsSurviveADroppedLink:
+    async def test_unsent_settlements_go_out_after_the_link_returns(self, link, monkeypatch):
+        monkeypatch.setattr(progeny_protocol, "_ws", object())
+        monkeypatch.setattr(progeny_protocol, "connect_count", 1)
+        monkeypatch.setattr(routes, "_announced_connection", 1)
+        routes._ledger.discard([LineInfo(uuid4(), "Lydia", "Hello there.")])
+        link.connected = False
+        await routes._pump_ledger()
+        assert link.frames == [] and len(routes._unsent_settlements) == 1
+        link.connected = True
+        await routes._pump_ledger()
+        assert [(t, d["agent_id"]) for t, d in link.frames] == [("settlement", "Lydia")]
+        assert routes._unsent_settlements == []
+
+    async def test_the_backlog_is_bounded(self, link, monkeypatch):
+        monkeypatch.setattr(progeny_protocol, "_ws", object())
+        monkeypatch.setattr(progeny_protocol, "connect_count", 1)
+        monkeypatch.setattr(routes, "_announced_connection", 1)
+        link.connected = False
+        for _ in range(100):
+            routes._ledger.discard([LineInfo(uuid4(), "Lydia", "Hello there.")])
+            await routes._pump_ledger()
+        assert len(routes._unsent_settlements) == 64
+
+    async def test_a_floor_change_that_failed_is_re_announced_as_the_current_state(self, link, monkeypatch):
+        monkeypatch.setattr(progeny_protocol, "_ws", object())
+        monkeypatch.setattr(progeny_protocol, "connect_count", 1)
+        monkeypatch.setattr(routes, "_announced_connection", 1)
+        routes._ledger.deliver([LineInfo(uuid4(), "Lydia", "Hello there.")])
+        link.connected = False
+        await routes._pump_ledger()
+        assert routes._floor_resend is True
+        link.connected = True
+        await routes._pump_ledger()
+        assert [(t, d["free"], d["reason"]) for t, d in link.frames] == [("floor", False, "current")]
+        await routes._pump_ledger()
+        assert len(link.frames) == 1
 
 
 # ---------------------------------------------------------------------------

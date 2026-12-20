@@ -50,6 +50,10 @@ class TickAccumulator:
         # SKVA Synth's /vsx.php POSTs at session init. Used by the TTS path to
         # write generated WAVs to the placeholder SKSE reads from.
         self._npc_voicetypes: dict[str, str] = {}
+        # NPC name -> {"gender", "race"} from `addnpc`, for picking a TTS voice when no voicetype is
+        # known. Facts about the NPC, so unlike the registry it is NOT cleared on init/wipe (addnpc
+        # fires on cell entry, not on every load).
+        self._npc_traits: dict[str, dict[str, str]] = {}
         # The player character's own name, read from the game's `playerinfo` event (sent once per
         # load, just BEFORE `init`). Stamped on every TickPackage. Deliberately not cleared with
         # the NPC registry: clear_npcs() runs on that `init`, after the name has arrived.
@@ -139,6 +143,10 @@ class TickAccumulator:
                 npc_name = event.parsed_data.get("name")
                 if npc_name:
                     self._active_npc_ids.add(npc_name)
+                    self._npc_traits[npc_name] = {
+                        "gender": str(event.parsed_data.get("gender") or ""),
+                        "race": str(event.parsed_data.get("race") or ""),
+                    }
                     logger.info("NPC registered: %s (active=%d)",
                                 npc_name, len(self._active_npc_ids))
                 else:
@@ -171,6 +179,10 @@ class TickAccumulator:
             self._npc_voicetypes[npc_name] = voicetype
         if previous != voicetype:
             logger.info("Voicetype registered: %s -> %s", npc_name, voicetype)
+
+    def get_npc_traits(self, npc_name: str) -> dict[str, str]:
+        """Gender and race the game reported for an NPC (`addnpc`); empty if it never has."""
+        return dict(self._npc_traits.get(npc_name, {}))
 
     def get_voicetype(self, npc_name: str) -> Optional[str]:
         """Best-effort sync getter for an NPC's voicetype, or None if unknown.

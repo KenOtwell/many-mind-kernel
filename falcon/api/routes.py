@@ -18,6 +18,7 @@ from typing import Optional
 
 import base64
 import wave
+from typing import Iterable
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
@@ -27,6 +28,7 @@ from shared.constants import PLAYER_INPUT_TYPES
 from falcon.src.wire_protocol import parse_event, format_turn_response
 from falcon.src import progeny_protocol
 from falcon.src.event_parsers import parse_mmk_scene, parse_typed_data
+from falcon.src.speech_audio import SOUNDCACHE_URL, SoundCache, audio_key, speech_text
 from falcon.src.speech_ledger import LineInfo, SpeechLedger
 from falcon.src.tick_accumulator import TickAccumulator
 from falcon.src import tts as tts_service
@@ -81,8 +83,24 @@ _waiters: list[_Waiter] = []
 # (see speech_ledger.py). The poll loop turns its output into `settlement` and `floor` frames.
 _ledger = SpeechLedger()
 _LEDGER_POLL_SECONDS = 0.2
+
+# Generated WAVs, named by the md5 of the wire text; the CHIM plugin downloads them from
+# `<prefix>/soundcache/<md5>.wav` (see speech_audio.py). A download that arrives while its line is still
+# being synthesized waits at most this long.
+_sound_cache = SoundCache()
+_AUDIO_WAIT_SECONDS = 30.0
+# The last lines spoken, so a download under a DIFFERENT hash of the same text can still be answered. The
+# plugin has an `md5low` next to `md5` and what it lowercases is not known; if it asks for the md5 of the
+# lowercased text, the file of that line is served and the log says so.
+_recent_texts: deque[str] = deque(maxlen=100)
+_KNOWN_PATH_ENDINGS = ("comm.php", "streamv2.php", "stt.php", "gamedata.php", "vsx.php")
 _ledger_task: Optional[asyncio.Task] = None
 _announced_connection = 0
+# Settlements that could not be sent (the link was down) wait here and go out after the reconnect.
+# A late settlement is harmless: Progeny ignores one for a line it has already given up on.
+_unsent_settlements: list = []
+_MAX_UNSENT_SETTLEMENTS = 64
+_floor_resend = False  # a floor change failed to send: announce the current state on the next pump
 
 # TTS runs after the wire text is queued (see _handle_turn_response). xVASynth holds one voice
 # model at a time, so synthesis jobs from successive turns take turns on this lock. The set keeps
@@ -117,6 +135,10 @@ async def startup() -> None:
         on_package=_process_tick,
     )
     await _tick_accumulator.start()
+    tts_service.voice_hints = _tick_accumulator.get_npc_traits  # gender/race -> a voice per NPC
+    _sound_cache.directory.mkdir(parents=True, exist_ok=True)
+    pruned = _sound_cache.prune()
+    logger.info("Soundcache: %s (%d old file(s) removed)", _sound_cache.directory, pruned)
     _ledger_task = asyncio.create_task(_ledger_loop(), name="falcon_speech_ledger")
 
     # xVASynth health probe — non-fatal. A miss here means dialogue will
@@ -299,6 +321,13 @@ async def comm_endpoint_catchall(request: Request) -> Response:
         request.headers.get("content-type", ""),
         body_len,
     )
+    audio = SOUNDCACHE_URL.search(request_path)
+    if audio is not None and request.method in ("GET", "HEAD"):
+        return await _serve_audio(request_path, audio.group(1).lower())
+    if not request_path.endswith(_KNOWN_PATH_ENDINGS):
+        # The plugin's URLs are not all known; whatever it asks for that nothing handles must be visible.
+        logger.info("Unrecognised request: %s %s", request.method, request_path)
+
     raw_body = await _decode_skse_request(request)
     parsed = parse_event(raw_body)
 
@@ -320,8 +349,8 @@ async def comm_endpoint_catchall(request: Request) -> Response:
             request_profile=request_profile,
             request_path=request_path,
         )
-        # The player speaking over an NPC cuts that NPC off (as far as Falcon can estimate).
-        _ledger.player_spoke()
+        # The player speaking supersedes queued speech and cuts off whatever is playing.
+        _player_spoke()
         # Register for the answer to THIS input's tick BEFORE the input can leave: the tick that
         # carries it is bound to the waiter in _process_tick, so a reply (an empty turn comes back
         # in milliseconds) can never be missed, and a reply for some other tick never releases it.
@@ -377,7 +406,7 @@ async def _handle_skse_request(request: Request) -> Response:
         return _empty()
 
     if parsed.event_type in PLAYER_INPUT_TYPES:
-        _ledger.player_spoke()
+        _player_spoke()
 
     # Diagnostic: log every non-polling event at INFO so addnpc/init visibility
     # is guaranteed regardless of log level.  request events are too frequent.
@@ -412,6 +441,7 @@ async def _handle_skse_request(request: Request) -> Response:
         if parsed.event_type in ("init", "wipe", "playerdied"):
             if _tick_accumulator is not None:
                 await _tick_accumulator.clear_npcs()
+            _purge_stale_speech("session reset")
             _ledger.reset()
             logger.info("Session reset (%s) — NPC registry cleared", parsed.event_type)
         else:
@@ -523,6 +553,85 @@ def _scene_payload(parsed) -> Optional[str]:
     return None
 
 
+async def _serve_audio(request_path: str, key: str) -> Response:
+    """The WAV the plugin asked for, waiting for its synthesis if that is still running."""
+    pending = _sound_cache.is_pending(key)
+    logger.info("Audio request: %s (key %s, %s)", request_path, key, "synthesis pending" if pending else "not pending")
+    path = await _sound_cache.get(key, _AUDIO_WAIT_SECONDS)
+    if path is None:
+        # Not a name we know: is it another hash of a line we spoke recently (the lowercased text)?
+        for text in reversed(_recent_texts):
+            if key == audio_key(text.lower()):
+                logger.warning("Audio request %s is the md5 of the LOWERCASED text %r; serving that line's file", key, text)
+                path = await _sound_cache.get(audio_key(text), _AUDIO_WAIT_SECONDS)
+                break
+    if path is None:
+        logger.warning("Audio request for %s: no such file in %s (recent lines: %s)", key, _sound_cache.directory,
+                       "; ".join(f"{audio_key(x)[:8]}={x[:24]!r}" for x in list(_recent_texts)[-3:]) or "none")
+        return Response(content=b"", status_code=404, media_type="text/plain")
+    data = await asyncio.to_thread(path.read_bytes)
+    logger.info("Audio served: %s (%d bytes)", key, len(data))
+    return Response(content=data, media_type="audio/x-wav")
+
+
+def _without_dialogue(wire: str) -> Optional[WireText]:
+    """The wire text with its spoken lines removed (commands and dial changes stay), or None if nothing is left.
+
+    A line is `agent|type|payload` (CRLF-terminated). A segment that does not look like one is the
+    continuation of a dialogue text that held a line break, and goes with the line before it.
+    """
+    kept: list[str] = []
+    dropping = False
+    for segment in (s for s in str(wire).split("\r\n") if s):
+        parts = segment.split("|", 2)
+        if len(parts) < 3:
+            if not dropping:
+                kept.append(segment)
+            continue
+        dropping = parts[1] in ("dialogue", "ScriptQueue")
+        if not dropping:
+            kept.append(segment)
+    if not kept:
+        return None
+    rest = WireText("\r\n".join(kept) + "\r\n")
+    rest.answers = getattr(wire, "answers", None)
+    return rest
+
+
+def _purge_stale_speech(reason: str) -> int:
+    """Drop generated speech that is queued but has not been taken by the game. Returns the lines dropped.
+
+    When the player speaks (or the session resets) what NPCs were about to say is stale: it answered or
+    followed something the player has now talked over, and playing it late would be wrong. The spoken
+    lines go; commands and dial changes in the same bundle stay (an order to attack is not stale chatter),
+    and so do `just_say` probes. Each dropped line is reported to Progeny as `never_spoken`, so it knows
+    for certain the line was not said (not merely that its fate is unknown).
+    """
+    dropped: list[LineInfo] = []
+    kept: list[str] = []
+    for wire in _response_queue:
+        lines = getattr(wire, "lines", ())
+        if not lines:
+            kept.append(wire)
+            continue
+        dropped.extend(lines)
+        remaining = _without_dialogue(wire)
+        if remaining is not None:
+            kept.append(remaining)
+    if dropped:
+        _response_queue.clear()
+        _response_queue.extend(kept)
+        _ledger.discard(dropped)
+        logger.info("Dropped %d queued line(s) not yet taken by the game (%s)", len(dropped), reason)
+    return len(dropped)
+
+
+def _player_spoke() -> None:
+    """The player started talking."""
+    _purge_stale_speech("player spoke")
+    _ledger.player_spoke()
+
+
 def _release_tick(tick_id: UUID) -> None:
     """Release every held input stream whose tick this is."""
     for waiter in _waiters:
@@ -598,6 +707,13 @@ async def _accept_turn(turn: TurnResponse, answers_input: bool) -> None:
             await _resolve_utterance_keys(turn)
 
             response_dicts = [r.model_dump() for r in turn.responses]
+            # The text that goes on the wire is also what the audio is keyed by (md5), so settle it once here.
+            for r in response_dicts:
+                r["utterance"] = speech_text(r.get("utterance") or "") or None
+            audio_keys = [audio_key(r["utterance"]) for r in response_dicts if r.get("utterance")]
+            _recent_texts.extend(r["utterance"] for r in response_dicts if r.get("utterance"))
+            for key in audio_keys:
+                _sound_cache.expect(key)  # a download that comes before the synthesis waits for it
 
             wire_output = format_turn_response(response_dicts)
             if wire_output:
@@ -626,7 +742,7 @@ async def _accept_turn(turn: TurnResponse, answers_input: bool) -> None:
                     vt = _tick_accumulator.get_voicetype(agent)
                     if vt:
                         voicetypes[agent] = vt
-            _start_tts(response_dicts, voicetypes, turn.turn_id)
+            _start_tts(response_dicts, voicetypes, turn.turn_id, audio_keys)
         else:
             logger.debug("Empty turn response from Progeny (final=%s)", turn.final)
     except Exception:
@@ -636,11 +752,12 @@ async def _accept_turn(turn: TurnResponse, answers_input: bool) -> None:
             _release_tick(turn.tick_id)  # Always unblock, even on error
 
 
-def _start_tts(response_dicts: list[dict], voicetypes: dict[str, str], turn_id: Optional[UUID] = None) -> None:
+def _start_tts(response_dicts: list[dict], voicetypes: dict[str, str], turn_id: Optional[UUID] = None,
+               audio_keys: Iterable[str] = ()) -> None:
     """Synthesize a turn's lines in the background (never blocks delivery of the text)."""
     if not any(r.get("utterance") for r in response_dicts):
         return
-    task = asyncio.create_task(_synthesize_turn(response_dicts, voicetypes, turn_id), name="falcon_tts")
+    task = asyncio.create_task(_synthesize_turn(response_dicts, voicetypes, turn_id, audio_keys), name="falcon_tts")
     _tts_tasks.add(task)
     task.add_done_callback(_tts_tasks.discard)
 
@@ -656,31 +773,45 @@ def _wav_seconds(path: str) -> Optional[float]:
 
 
 async def _synthesize_turn(response_dicts: list[dict], voicetypes: dict[str, str],
-                           turn_id: Optional[UUID] = None) -> None:
-    """Run xVASynth for one turn. Turns queue on _tts_lock (one voice model is loaded at a time)."""
-    async with _tts_lock:
-        t_synth = time.perf_counter()
-        try:
-            tts_results = await tts_service.synthesize_responses(
-                response_dicts, voicetypes=voicetypes,
-            )
-            tts_elapsed_ms = (time.perf_counter() - t_synth) * 1000
-            ok_count = sum(1 for v in tts_results.values() if v)
-            logger.info(
-                "TTS turn complete: %d/%d agents synthesized in %.0fms (voicetypes resolved=%d)",
-                ok_count, len(tts_results), tts_elapsed_ms, len(voicetypes),
-            )
-            if turn_id is not None:
-                # A real duration beats the characters-per-second estimate, if the line has not
-                # finished by now (the ledger ignores lines it has already settled).
-                for agent_id, path in tts_results.items():
-                    seconds = _wav_seconds(path) if path else None
-                    if seconds:
-                        _ledger.set_wav_seconds(turn_id, agent_id, seconds)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("TTS synthesis raised - the text line was already delivered")
+                           turn_id: Optional[UUID] = None, audio_keys: Iterable[str] = ()) -> None:
+    """Run xVASynth for one turn. Turns queue on _tts_lock (one voice model is loaded at a time).
+
+    Each line releases the download waiting for it as soon as it is done; whatever happens, every key of
+    the turn is released at the end (a failed synthesis means a 404 for the plugin, never a hang).
+    """
+    keys = list(audio_keys)
+    try:
+        async with _tts_lock:
+            await _run_synthesis(response_dicts, voicetypes, turn_id)
+    finally:
+        for key in keys:
+            _sound_cache.done(key)
+
+
+async def _run_synthesis(response_dicts: list[dict], voicetypes: dict[str, str], turn_id: Optional[UUID]) -> None:
+    """One turn through xVASynth (the caller holds the lock). Never raises except on cancellation."""
+    t_synth = time.perf_counter()
+    try:
+        tts_results = await tts_service.synthesize_responses(
+            response_dicts, voicetypes=voicetypes, on_line=lambda key, path: _sound_cache.done(key),
+        )
+        tts_elapsed_ms = (time.perf_counter() - t_synth) * 1000
+        ok_count = sum(1 for v in tts_results.values() if v)
+        logger.info(
+            "TTS turn complete: %d/%d agents synthesized in %.0fms (voicetypes resolved=%d)",
+            ok_count, len(tts_results), tts_elapsed_ms, len(voicetypes),
+        )
+        if turn_id is not None:
+            # A real duration beats the characters-per-second estimate, if the line has not
+            # finished by now (the ledger ignores lines it has already settled).
+            for agent_id, path in tts_results.items():
+                seconds = _wav_seconds(path) if path else None
+                if seconds:
+                    _ledger.set_wav_seconds(turn_id, agent_id, seconds)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("TTS synthesis raised - the text line was already delivered")
 
 
 # ---------------------------------------------------------------------------
@@ -700,16 +831,34 @@ async def _ledger_loop() -> None:
 
 
 async def _pump_ledger() -> None:
-    """Send the ledger's settlements and floor changes. After a (re)connect, announce the floor again."""
-    global _announced_connection
+    """Send the ledger's settlements and floor changes. After a (re)connect, announce the floor again.
+
+    Settlements that cannot be sent (link down) are kept, up to a limit, and go out after the
+    reconnect. A floor change that cannot be sent is not replayed; the CURRENT state is announced on
+    the next pump instead, which is all a consumer needs.
+    """
+    global _announced_connection, _floor_resend
     settlements, floor_changes = _ledger.poll()
-    if progeny_protocol.connect_count != _announced_connection and progeny_protocol._ws is not None:
+    connected = progeny_protocol._ws is not None
+    if connected and progeny_protocol.connect_count != _announced_connection:
         _announced_connection = progeny_protocol.connect_count
         floor_changes = [_ledger.floor()]  # the current state supersedes any older change
-    for settlement in settlements:
-        await progeny_protocol.send_frame("settlement", settlement.model_dump(mode="json"))
+        _floor_resend = False
+    elif connected and _floor_resend and not floor_changes:
+        floor_changes = [_ledger.floor()]
+        _floor_resend = False
+
+    outgoing = _unsent_settlements + settlements
+    _unsent_settlements.clear()
+    for i, settlement in enumerate(outgoing):
+        if not await progeny_protocol.send_frame("settlement", settlement.model_dump(mode="json")):
+            _unsent_settlements.extend(outgoing[i:])
+            del _unsent_settlements[:-_MAX_UNSENT_SETTLEMENTS]
+            break
     for change in floor_changes:
-        await progeny_protocol.send_frame("floor", change.model_dump(mode="json"))
+        if not await progeny_protocol.send_frame("floor", change.model_dump(mode="json")):
+            _floor_resend = True
+            break
 
 
 async def _resolve_utterance_keys(turn: TurnResponse) -> None:

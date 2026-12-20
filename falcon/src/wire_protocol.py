@@ -2,7 +2,9 @@
 SKSE wire protocol translation.
 
 Parse inbound: type|localts|gamets|data → ParsedEvent
-Format outbound: AgentResponse → NPCName|DialogueType|Text\r\n
+Format outbound: AgentResponse → NPCName|ScriptQueue|text/expression/listener/animation/phonetic\r\n
+(speech) and NPCName|command|Cmd@params\r\n (everything else). See speech_audio.py for how the audio of a
+speech line reaches the game.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from falcon.src.speech_audio import SPEECH_WIRE, speech_text
 from shared.constants import (
     FALCON_LOCAL_TYPES, SESSION_TYPES,
     COMMAND_VOCABULARY, WIRE_LINE_ENDING, WIRE_ACTION_PARAM_SEPARATOR,
@@ -95,8 +98,36 @@ class WireResponse:
 
 
 def format_dialogue(npc_name: str, text: str) -> WireResponse:
-    """Format a dialogue line for SKSE."""
+    """Legacy dialogue line (`NPC|dialogue|text`). The current plugin's string table has no such line type;
+    kept for `MMK_SPEECH_WIRE=dialogue` and for old tests."""
     return WireResponse(npc_name=npc_name, response_type="dialogue", content=text)
+
+
+def format_speech(npc_name: str, text: str, listener: str = "", expression: str = "",
+                  animation: str = "", phonetic: str = "") -> WireResponse:
+    """A spoken line as the CHIM plugin parses it: `NPC|ScriptQueue|text/expression/listener/animation/phonetic`.
+
+    This is the form HerikaServer's `returnLines` emits. The plugin hashes `text` (md5) to find the audio it
+    downloads from `/soundcache/<md5>.wav`, so the text here must be exactly the text the WAV was keyed by
+    (see speech_audio.speech_text). Empty expression, animation and phonetic fields are valid.
+    """
+    fields = [text, expression, listener, animation, phonetic]
+    return WireResponse(npc_name=npc_name, response_type="ScriptQueue", content="/".join(fields))
+
+
+def _listener_of(actions: list[dict], acts: Optional[list[dict]]) -> str:
+    """Who the line is aimed at, when the agent said so with a `Talk` effector aimed at an NPC."""
+    candidates: list[str] = []
+    for act in acts or []:
+        if isinstance(act, dict) and act.get("name") == "Talk":
+            args = act.get("arguments")
+            candidates.append(str(args.get("target") or "") if isinstance(args, dict) else "")
+    candidates.extend(str(a.get("target") or "") for a in actions if a.get("command") == "Talk")
+    for target in candidates:
+        cleaned = speech_text(target)
+        if cleaned and cleaned.lower() not in ("player", "the player"):
+            return cleaned
+    return ""
 
 
 # Characters that would break wire framing if they appeared inside a command
@@ -215,7 +246,10 @@ def format_agent_responses(
     lines: list[WireResponse] = []
 
     if utterance:
-        lines.append(format_dialogue(agent_id, utterance))
+        if SPEECH_WIRE.lower() == "dialogue":
+            lines.append(format_dialogue(agent_id, utterance))
+        else:
+            lines.append(format_speech(agent_id, speech_text(utterance), listener=_listener_of(actions, acts)))
 
     lines.extend(_effector_lines(agent_id, actions, acts))
 

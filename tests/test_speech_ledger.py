@@ -192,10 +192,58 @@ class TestWavDuration:
 
 
 class TestReset:
-    def test_reset_forgets_pending_lines_and_frees_the_floor(self, ledger):
-        ledger.deliver([line("Lydia")])
+    def test_a_reset_reports_the_lines_it_drops_and_frees_the_floor(self, ledger, clock):
+        turn = uuid4()
+        ledger.deliver([line("Lydia", 100, turn), line("Belethor", 40, turn)])
+        ledger.poll()
+        clock.now += 3.0  # Lydia is 30% through
         ledger.reset()
-        assert ledger.floor_free and ledger.pending_count == 0 and ledger.poll() == ([], [])
+        settlements, floor = ledger.poll()
+        by_agent = {s.agent_id: s for s in settlements}
+        assert by_agent["Lydia"].status == "cut_off" and by_agent["Lydia"].fraction == pytest.approx(0.3, abs=0.01)
+        assert by_agent["Belethor"].status == "never_spoken"
+        assert [(f.free, f.reason) for f in floor] == [(True, "session reset")]
+        assert ledger.floor_free and ledger.pending_count == 0
+
+    def test_a_line_that_has_not_begun_is_never_spoken(self, ledger):
+        ledger.deliver([line("Lydia")])
+        ledger.reset()  # same instant: nothing has been said
+        assert [s.status for s in ledger.poll()[0]] == ["never_spoken"]
+
+    def test_a_reset_with_nothing_pending_says_nothing(self, ledger):
+        ledger.reset()
+        assert ledger.poll() == ([], []) and ledger.floor_free
+
+    def test_output_not_yet_sent_survives_a_reset(self, ledger, clock):
+        ledger.deliver([line("Lydia", 20)])
+        clock.now += 5.0
+        ledger.poll()  # settles Lydia as played and hands it over
+        ledger.deliver([line("Belethor", 20)])
+        clock.now += 1.0
+        ledger.player_spoke()  # settlement queued, not yet polled
+        ledger.reset()
+        assert [s.agent_id for s in ledger.poll()[0]] == ["Belethor"]
+
+
+class TestDiscard:
+    def test_discarded_lines_are_never_spoken_and_cost_no_floor(self, ledger):
+        turn = uuid4()
+        ledger.discard([line("Lydia", 50, turn, key="k1"), line("Hulda", 30, turn)])
+        settlements, floor = ledger.poll()
+        assert [(s.agent_id, s.status, s.fraction, s.spoken_text) for s in settlements] == [
+            ("Lydia", "never_spoken", 0.0, ""), ("Hulda", "never_spoken", 0.0, ""),
+        ]
+        assert settlements[0].turn_id == turn and settlements[0].utterance_key == "k1"
+        assert floor == [] and ledger.floor_free
+
+    def test_blank_lines_are_ignored(self, ledger):
+        ledger.discard([LineInfo(uuid4(), "Lydia", "  ")])
+        assert ledger.poll() == ([], [])
+
+    def test_it_does_not_disturb_lines_that_are_playing(self, ledger):
+        ledger.deliver([line("Lydia")])
+        ledger.discard([line("Hulda")])
+        assert ledger.pending_count == 1 and not ledger.floor_free
 
 
 class TestCutAtFraction:
