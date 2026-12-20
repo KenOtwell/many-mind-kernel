@@ -18,6 +18,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field, replace as dc_replace
 from typing import Any, Awaitable, Callable, Union
@@ -1978,7 +1979,7 @@ def _heartbeat_due() -> bool:
     The first look starts the clock (it returns False once), so a session does not begin with one.
     """
     global _last_npc_speech
-    if idle.HEARTBEAT_SECONDS <= 0 or not _accumulator._active_npc_ids:
+    if idle.HEARTBEAT_SECONDS <= 0 or not _accumulator.present_npc_ids():
         return False
     now = time.monotonic()
     if _last_npc_speech is None:
@@ -1998,7 +1999,7 @@ def _idle_candidates() -> list[str]:
     An NPC another NPC has spoken to is owed an answer (Ken, 2026-12-19): it does not wait out its cooldown.
     """
     out = []
-    for agent_id in _accumulator._active_npc_ids:
+    for agent_id in _accumulator.present_npc_ids():          # an NPC the game no longer lists is not here to be woken
         if not _wake_board.has_news(agent_id):
             continue
         since = _fire_log.since(agent_id)
@@ -2067,7 +2068,7 @@ def _idle_context() -> TurnContext:
         snap.active_task = buf.active_task
         buffers[agent_id] = snap          # events stay empty: what an NPC has not seen comes from the narrative ledger
     return TurnContext(
-        player_input="", agent_buffers=buffers, active_npc_ids=list(_accumulator._active_npc_ids),
+        player_input="", agent_buffers=buffers, active_npc_ids=_accumulator.present_npc_ids(),
         world_events=[], session_events=[], group_memory=_accumulator._group_memory,
         situation=_accumulator.situation(), player=_accumulator.player_frame(),
         location=_accumulator.current_location)
@@ -2081,6 +2082,13 @@ def _prepare_idle_round() -> _Round | None:
     """
     global _last_heartbeat
     candidates = _idle_candidates()
+    if _own_lines.pending():
+        # Lines this server handed to Falcon are still waiting or playing (Falcon calls the floor busy only once the GAME takes a
+        # line, so it can read "free" meanwhile). A round about news or a heartbeat waits for them; an NPC that was spoken to may
+        # still answer, as in any conversation, and its line queues behind.
+        candidates = [a for a in candidates if _is_answerer(a)]
+        if not candidates:
+            return None
     heartbeat = not candidates
     if heartbeat and not _heartbeat_due():
         return None

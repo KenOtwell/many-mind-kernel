@@ -559,6 +559,120 @@ class TestAnswerTurns:
         assert [a for a, _ in sent(sink)] == llm.calls
 
 
+class TestOwnLinesStillPending:
+    """Falcon calls the floor busy only once the GAME takes a line, so a line it has queued reads as "free". Progeny's own
+    unsettled lines are what says one is still on its way."""
+
+    def _pending(self, agent="Lydia"):
+        from uuid import uuid4
+        routes._own_lines.register(uuid4(), agent, "Stay close.", game_ts=1.0)
+
+    @pytest.mark.asyncio
+    async def test_news_waits_while_an_earlier_line_is_unsettled(self):
+        scene(["Lydia", "Hulda"])
+        self._pending("Lydia")
+        news("Hulda")
+        llm = IdleLLM({"Hulda": reply("Hulda", "A bear!")})
+        assert await play(llm) is False and llm.calls == [] and routes._wake_board.has_news("Hulda")
+        routes._own_lines.give_up("test")                       # the line settled (or was given up): the round goes ahead
+        assert await play(llm) is True and llm.calls == ["Hulda"]
+
+    @pytest.mark.asyncio
+    async def test_the_heartbeat_waits_too(self):
+        scene(["Lydia", "Hulda"])
+        self._pending("Lydia")
+        _silent_for(500)
+        llm = IdleLLM()
+        assert await play(llm) is False and llm.calls == []
+
+    @pytest.mark.asyncio
+    async def test_an_npc_spoken_to_still_answers_and_the_rest_wait(self):
+        sink = scene(["Lydia", "Hulda", "Mikael"])
+        self._pending("Lydia")
+        routes._wake_board.post("Hulda", "spoken_to", "Lydia", 'Lydia said to you: "Hulda, a word."')
+        news("Mikael")
+        llm = IdleLLM({"Hulda": reply("Hulda", "Yes?")})
+        assert await play(llm) is True
+        assert llm.calls == ["Hulda"] and routes._wake_board.has_news("Mikael")      # Mikael's news keeps
+        assert sent(sink) == [("Hulda", "Yes?")]
+
+    @pytest.mark.asyncio
+    async def test_a_line_that_never_settles_is_given_up_in_time_and_does_not_block_for_ever(self):
+        scene(["Hulda"])
+        news("Hulda")
+        clock = [0.0]
+        from progeny.src.line_ledger import LineLedger
+        routes._own_lines = LineLedger(clock=lambda: clock[0])
+        from uuid import uuid4
+        routes._own_lines.register(uuid4(), "Lydia", "Stay close.", game_ts=1.0)
+        llm = IdleLLM()
+        assert await play(llm) is False
+        clock[0] += 300.0                                       # long past its estimated end and the grace
+        assert await play(llm) is True
+
+
+class TestNpcsTheGameNoLongerLists:
+    """Falcon's registry never removes an NPC until the session resets; the game's `infonpc` lists say who is still here."""
+
+    @pytest.mark.asyncio
+    async def test_an_absent_npc_with_news_is_not_fired(self):
+        scene(["Lydia", "Hulda"])
+        routes._accumulator._unlisted = {"Hulda": 3, "Lydia": 0}
+        news("Hulda")
+        llm = IdleLLM()
+        assert await play(llm) is False and llm.calls == []
+
+    @pytest.mark.asyncio
+    async def test_it_has_a_turn_again_once_a_list_shows_it(self):
+        scene(["Hulda"])
+        routes._accumulator._unlisted = {"Hulda": 3}
+        news("Hulda")
+        assert await play(IdleLLM()) is False
+        routes._accumulator._unlisted["Hulda"] = 0
+        assert await play(IdleLLM()) is True
+
+    @pytest.mark.asyncio
+    async def test_the_heartbeat_does_not_go_to_an_absent_npc(self):
+        scene(["Lydia", "Hulda"])
+        routes._accumulator._unlisted = {"Lydia": 5, "Hulda": 0}
+        _silent_for(500)
+        llm = IdleLLM()
+        await play(llm)
+        assert llm.calls == ["Hulda"]
+
+    @pytest.mark.asyncio
+    async def test_no_heartbeat_when_everyone_registered_is_absent(self):
+        scene(["Lydia"])
+        routes._accumulator._unlisted = {"Lydia": 5}
+        _silent_for(500)
+        routes._kick_idle()
+        assert routes._idle_task is None
+
+    @pytest.mark.asyncio
+    async def test_an_absent_npc_is_not_in_the_idle_prompts_scene(self):
+        scene(["Lydia", "Hulda"])
+        routes._accumulator._unlisted = {"Hulda": 4}
+        news("Lydia")
+        llm = IdleLLM()
+        await play(llm)
+        assert prompt_payload(llm.prompts["Lydia"])["group_context"]["present_npcs"] == ["Lydia"]
+
+    @pytest.mark.asyncio
+    async def test_a_line_naming_an_absent_npc_wakes_nobody(self):
+        scene(["Lydia", "Hulda"])
+        routes._accumulator._unlisted = {"Hulda": 4}
+        news("Lydia")
+        await play(IdleLLM({"Lydia": reply("Lydia", "Hulda, bar the door.")}))
+        assert not routes._wake_board.has_news("Hulda")
+
+    @pytest.mark.asyncio
+    async def test_before_any_list_nobody_is_absent(self):
+        scene(["Lydia"])
+        routes._accumulator._earshot_beings = None
+        routes._accumulator._unlisted = {"Lydia": 9}
+        assert routes._accumulator.absent_npcs() == frozenset()
+
+
 class TestOverTheWebSocket:
     def test_the_link_registers_the_sink_and_idle_lines_arrive_as_unsolicited_frames(self, monkeypatch):
         from starlette.testclient import TestClient

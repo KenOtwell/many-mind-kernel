@@ -50,6 +50,10 @@ _DATA_ONLY_TYPES: frozenset[str] = frozenset({"playerinfo", "mmk_scene"})
 # been seen carrying level, name and race (2026-06-09 session), so today this is what every prompt says. Override with
 # MMK_PLAYER_SEX (male or female).
 DEFAULT_PLAYER_SEX = "male"
+# Falcon's NPC registry only grows within a session (an NPC stays registered after the player leaves its cell), so the game's own
+# `infonpc` list is what says who is still here. An NPC that was missing from this many lists in a row (they arrive every ~6 s)
+# is ABSENT: still registered, not present. It is present again the moment a list shows it.
+ABSENT_AFTER_LISTS = int(os.environ.get("MMK_ABSENT_AFTER_LISTS", "3") or 3)
 _SEX_WORDS = {"male": "male", "m": "male", "female": "female", "f": "female"}
 
 
@@ -253,6 +257,8 @@ class EventAccumulator:
         # How many `infonpc` lists have been read this session (0 = none): the wake detector uses it to tell a list that
         # shows what was already there from one that shows a change.
         self._list_version = 0
+        # How many `infonpc` lists in a row have not shown each registered NPC (see ABSENT_AFTER_LISTS).
+        self._unlisted: dict[str, int] = {}
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
         # NPC's affordance properties (progeny/src/affordances.py). Cleared with the session.
         self._registrations: dict[str, dict] = {}
@@ -461,6 +467,8 @@ class EventAccumulator:
             else:
                 self._dead.discard(name)
         self._earshot_beings = in_range
+        for name in set(self._active_npc_ids) | set(self._unlisted):
+            self._unlisted[name] = 0 if name in in_range else self._unlisted.get(name, 0) + 1
         held = self.partner.partner
         if held is not None and (held not in in_range or in_range[held] or held in self._dead):
             self.partner.clear()
@@ -555,6 +563,23 @@ class EventAccumulator:
     def registration(self, name: str) -> Optional[dict]:
         """The latest `addnpc` registration seen for this NPC (parsed), or None."""
         return self._registrations.get(name)
+
+    def absent_npcs(self) -> frozenset[str]:
+        """Registered NPCs the game's lists have stopped showing: missing from ABSENT_AFTER_LISTS lists in a row.
+
+        Falcon never removes an NPC from its registry until the session resets, so `active_npc_ids` holds NPCs the player left
+        behind. Nothing is removed here: this says who is not actually around, for the parts that should not wake or address
+        someone who is not (the idle worker and the heartbeat). Empty until the game has sent a list.
+        """
+        if self._earshot_beings is None or ABSENT_AFTER_LISTS <= 0:
+            return frozenset()
+        return frozenset(name for name, missed in self._unlisted.items()
+                         if missed >= ABSENT_AFTER_LISTS and name in self._active_npc_ids)
+
+    def present_npc_ids(self) -> list[str]:
+        """The registered NPCs that are not absent, in registry order."""
+        absent = self.absent_npcs()
+        return [n for n in self._active_npc_ids if n not in absent]
 
     def earshot_ids(self) -> Optional[frozenset[str]]:
         """NPCs within earshot per the latest `infonpc` (in range and not far away); None if never seen one.
@@ -1013,6 +1038,7 @@ class EventAccumulator:
         self._beings = None
         self._earshot_beings = None
         self._list_version = 0
+        self._unlisted.clear()
         self._dead.clear()
         self._registrations.clear()
         self.scene = None
