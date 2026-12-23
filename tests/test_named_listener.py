@@ -60,7 +60,7 @@ class TestSmallHelpers:
         board = wakes.WakeBoard()
         board.post("Lydia", "player_spoke", "Ken", "", silent=True)
         assert board.has("Lydia") and not board.has_news("Lydia")
-        board.post("Lydia", "hostile_seen", "Bear", "A hostile Bear has appeared, close by.")
+        board.post("Lydia", "hostile_seen", "Bear", "A hostile Bear is in range, not known to be attacking.")
         assert board.has_news("Lydia")
 
     def test_fire_log_since(self):
@@ -142,7 +142,7 @@ class TestTheGamesOwnReport:
 class TestTheChain:
     def test_a_new_event_lets_npcs_answer_one_another_again(self):
         routes._idle_chain = idle.CHAIN_MAX
-        routes._apply_posting(wakes.Posting("Lydia", "hostile_seen", "Bear", "A hostile Bear has appeared, close by."))
+        routes._apply_posting(wakes.Posting("Lydia", "hostile_seen", "Bear", "A hostile Bear is in range, not known to be attacking."))
         assert routes._idle_chain == 0
 
     def test_a_directed_line_does_not_reset_it(self):

@@ -490,6 +490,6 @@ class TestInTheAcceptPhase:
 
     def test_the_context_texts_cover_history_timeline_unseen_and_wakes(self):
         routes._accumulator.record_agent_output("Hulda", "Welcome, traveler.")
-        routes._wake_board.post("Hulda", "hostile_seen", "Bear", "A hostile Bear has appeared, close by.")
+        routes._wake_board.post("Hulda", "hostile_seen", "Bear", "A hostile Bear is in range, not known to be attacking.")
         texts = routes._context_texts("Hulda")
-        assert "Welcome, traveler." in texts and "A hostile Bear has appeared, close by." in texts
+        assert "Welcome, traveler." in texts and "A hostile Bear is in range, not known to be attacking." in texts

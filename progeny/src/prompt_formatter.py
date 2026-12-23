@@ -114,6 +114,9 @@ and updated_harmonics.base_vector uses this order. Tension = how volatile they a
     combat (only when it applies): in_combat lists who is fighting right now, hostile lists \
 hostile creatures or people in range ("Bear x2" = two of them). Everyone present can see it; \
 react to it as your agent would.
+    nearby (only when someone is): who is in range and not far away right now, from the game's own list. An entry has the name, \
+npc (another agent like you), count (several of that name), status (the game's marks: hostile, in combat) and distance_from_player \
+in game units when it is known. Being listed does not say whether it can see you, or is attacking.
     player: who the player is: name (once the game has reported it) and sex. "The player" in \
 these instructions and in the scene is this person.
     player_status (only when the player is not here): says the player has left and cannot see or hear you. Then nobody is there to \
@@ -723,6 +726,10 @@ def _build_group_context_fresh(
     # change from tick to tick (the stable layer must stay byte-identical for prefix reuse).
     if ctx.situation:
         group["combat"] = dict(ctx.situation)
+
+    # Who is in range, from the game's own list (set per call by the caller from live state, so the stable layer never moves).
+    if ctx.nearby:
+        group["nearby"] = [dict(n) for n in ctx.nearby]
 
     # The player is gone (a standing state, set per call by the caller): in the fresh layer, next to the turn, where it was measured to work.
     if ctx.player_status:

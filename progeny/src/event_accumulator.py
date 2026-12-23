@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -54,6 +55,10 @@ DEFAULT_PLAYER_SEX = "male"
 # `infonpc` list is what says who is still here. An NPC that was missing from this many lists in a row (they arrive every ~6 s)
 # is ABSENT: still registered, not present. It is present again the moment a list shows it.
 ABSENT_AFTER_LISTS = int(os.environ.get("MMK_ABSENT_AFTER_LISTS", "3") or 3)
+# `nearby` shows at most this many beings (agents first, then the hostile and fighting, then the rest).
+NEARBY_MAX = 12
+# An NPC's own health is shown only while its last `updatestats` is this fresh (they arrive every ~3 s in combat, so older means no fight).
+HEALTH_FRESH_SECONDS = 10.0
 _SEX_WORDS = {"male": "male", "m": "male", "female": "female", "f": "female"}
 
 
@@ -203,6 +208,9 @@ class TurnContext:
     # One sentence saying the player is GONE (progeny/src/closing_line.py presence_sentence), set by the caller for the NPCs a call is for; shown in
     # the tick-fresh layer as `player_status`. "" when the player is here (the frame in `player` says who he is).
     player_status: str = ""
+    # Who is in range and not far away right now, from the game's own `infonpc` list (EventAccumulator.nearby()); set per call by
+    # the caller and shown in the tick-fresh layer as `nearby`. Empty before the game has sent a list.
+    nearby: list[dict] = field(default_factory=list)
 
 
 class EventAccumulator:
@@ -260,6 +268,8 @@ class EventAccumulator:
         # How many `infonpc` lists have been read this session (0 = none): the wake detector uses it to tell a list that
         # shows what was already there from one that shows a change.
         self._list_version = 0
+        # Latest `updatestats` per NPC: name -> (health fraction, time it arrived). State, never shown as an event.
+        self._health: dict[str, tuple[float, float]] = {}
         # How many `infonpc` lists in a row have not shown each registered NPC (see ABSENT_AFTER_LISTS).
         self._unlisted: dict[str, int] = {}
         # Latest `addnpc` registration per NPC (gender, race, equipment, skills, ...): the inputs to the
@@ -345,6 +355,8 @@ class EventAccumulator:
             event_type = event.event_type
             if event_type.startswith("addnpc") and event.parsed_data and event.parsed_data.get("name"):
                 self._registrations[event.parsed_data["name"]] = event.parsed_data
+            if event_type == "updatestats" and event.parsed_data:
+                self._read_stats(event.parsed_data)
 
             # Player input detection (Progeny's autonomous decision)
             if event_type in PLAYER_INPUT_TYPES:
@@ -434,6 +446,60 @@ class EventAccumulator:
                 else:
                     logger.warning("playerinfo %s=%r is not male or female; ignored", key, info[key])
                 return
+
+    def _read_stats(self, stats: dict) -> None:
+        """Keep an NPC's health as a fraction of its maximum (an `updatestats` with no maximum says nothing)."""
+        name = str(stats.get("npc_name") or "").strip()
+        try:
+            hp, hp_max = float(stats.get("health", 0.0)), float(stats.get("health_max", 0.0))
+        except (TypeError, ValueError):
+            return
+        if name and hp_max > 0:
+            self._health[name] = (max(0.0, min(1.0, hp / hp_max)), time.monotonic())
+
+    def recent_health(self, name: str, max_age: float = HEALTH_FRESH_SECONDS) -> Optional[float]:
+        """This NPC's health as a fraction (0 to 1) when the game reported it within `max_age` seconds, else None."""
+        seen = self._health.get(name)
+        if seen is None or time.monotonic() - seen[1] > max_age:
+            return None
+        return seen[0]
+
+    def nearby(self) -> list[dict]:
+        """Who is in range and not far away (the game's own `infonpc` list), for the shared scene.
+
+        An entry: {"name", "npc": true (another agent), "count" (several of one name), "status": ["hostile", "in combat"]
+        (the game's marks, nothing inferred), "distance_from_player" (game units, only when a scene poll has the name)}.
+        The dead, the far away, the player and anything unlisted are left out. Agents come first, then the hostile and fighting,
+        then the rest, at most NEARBY_MAX. Empty when the game has sent no list.
+        """
+        if not self._beings:
+            return []
+        fighting = set(self.situation().get("in_combat", []))
+        registered = set(self._active_npc_ids)
+        rows: dict[str, dict] = {}
+        for being in self._beings:
+            name = being.name
+            if being.far_away or name in self._dead or "dead" in being.status or name == self.player_name:
+                continue
+            row = rows.setdefault(name, {"count": 0, "status": set()})
+            row["count"] += 1
+            row["status"] |= being.status & {"hostile", "in combat"}
+        out: list[tuple[int, dict]] = []
+        for name, row in rows.items():
+            status = [m for m in ("hostile", "in combat") if m in row["status"] or (m == "in combat" and name in fighting)]
+            entry: dict = {"name": name}
+            if name in registered:
+                entry["npc"] = True
+            if row["count"] > 1:
+                entry["count"] = row["count"]
+            if status:
+                entry["status"] = status
+            distance = self.distance_to_player(name)
+            if distance is not None:
+                entry["distance_from_player"] = round(distance)
+            out.append((0 if name in registered else 1 if status else 2, entry))
+        out.sort(key=lambda pair: pair[0])   # stable: the game's order within a group
+        return [entry for _, entry in out[:NEARBY_MAX]]
 
     def player_frame(self) -> dict[str, str]:
         """Who the player is, for the scene: the name Falcon reports (left out until it has) and the sex.
@@ -1064,6 +1130,7 @@ class EventAccumulator:
         self._beings = None
         self._earshot_beings = None
         self._list_version = 0
+        self._health.clear()
         self._unlisted.clear()
         self._dead.clear()
         self._registrations.clear()

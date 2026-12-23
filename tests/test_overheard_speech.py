@@ -278,9 +278,9 @@ class TestTheChain:
         _no_link()
         news("Hulda")
         await play(IdleLLM({"Hulda": reply("Hulda", LINE)}))
-        news("Lydia", text="A hostile Bear has appeared, close by.")
+        news("Lydia", text="A hostile Bear is in range, not known to be attacking.")
         shown = [w["what"] for w in routes._wake_board.view("Lydia")[0]]
-        assert shown == [f'Hulda said: "{LINE}"', "A hostile Bear has appeared, close by."]
+        assert shown == [f'Hulda said: "{LINE}"', "A hostile Bear is in range, not known to be attacking."]
 
 
 class TestTheGamesOwnDialogue:

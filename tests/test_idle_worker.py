@@ -21,7 +21,7 @@ from shared.schemas import SceneNpc, SceneSnapshot, ScenePlayer, TickPackage
 from tests.fixtures.factories import make_info_event, prompt_payload
 from tests.test_round_delivery import NOW, Frames, _patched, _state  # noqa: F401
 
-BEAR = "A hostile Bear has appeared, close by."
+BEAR = "A hostile Bear is in range, not known to be attacking."
 
 
 class IdleLLM:

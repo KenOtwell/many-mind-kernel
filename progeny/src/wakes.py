@@ -16,10 +16,16 @@ Two parts, both pure (no I/O):
 
 The wakes (Ken's list):
   combat_started / combat_ended   fighting starts or stops among those the game lists as in combat.
-  hostile_seen / hostile_near     a dangerous being (the game's `(hostile)` mark) is newly listed, more of them are, or one
-                                  goes from far away to near; woken: the NPCs in earshot, so they can prepare.
+  hostile_seen / hostile_near     a dangerous being (the game's `(hostile)` mark) is newly listed, or one goes from far away to
+                                  near; woken: the NPCs in earshot, so they can prepare. More of a kind already listed is a wake
+                                  only while something is in combat. The game lists creatures as they come in and out of range, so
+                                  a name is held for HOSTILE_HOLD_SECONDS after it last appeared: coming back inside that time is
+                                  the same bear, not a new one (2026-12-22: 27 `hostile_seen` against 5 `hostile_gone`).
+                                  The words say only what the game does: listed, in range, hostile. Never "close by" (that read as
+                                  "attacking") and never "closing in" (nothing here measures movement).
   hostile_gone                    a RESOLUTION, not a wake: posted only to NPCs that still hold a pending reason about it,
-                                  so they see the bear attacked and then that it is gone.
+                                  so they see the bear attacked and then that it is gone. Posted once the name has been unlisted
+                                  for HOSTILE_HOLD_SECONDS.
   player_entered / player_left    the player came into, or left, the cell an NPC is in (the `location` event, resolved at
                                   the next `infonpc` list, which says who is there now).
   self_arrived / self_left        an NPC itself came into, or went out of, the player's range (a quest, or following):
@@ -60,6 +66,8 @@ MAX_PENDING = 8
 MOVE_RESOLVE_SECONDS = _env_float("MMK_WAKE_MOVE_RESOLVE_SECONDS", 20.0)
 # After a player move, changes to the list are its consequence, not NPCs arriving and leaving on their own.
 SETTLE_SECONDS = _env_float("MMK_WAKE_SETTLE_SECONDS", 12.0)
+# A hostile name that drops off the list is held this long before it counts as gone, and before its return counts as new.
+HOSTILE_HOLD_SECONDS = _env_float("MMK_WAKE_HOSTILE_HOLD_SECONDS", 60.0)
 
 _UNKNOWN_PLACE = ("", "Unknown")
 
@@ -120,17 +128,47 @@ class WakeDetector:
         self._prev: Optional[SceneView] = None
         self._move: Optional[_Move] = None
         self._settled_until = 0.0
+        # Hysteresis on the hostile lists: name -> [count, when last listed], and name -> when last listed near.
+        self._held: dict[str, list] = {}
+        self._held_near: dict[str, float] = {}
+        self._eff: tuple[dict[str, int], frozenset[str]] = ({}, frozenset())
 
     def reset(self) -> None:
         """A new session: the next view is a baseline again."""
         self._prev = None
         self._move = None
         self._settled_until = 0.0
+        self._held.clear()
+        self._held_near.clear()
+        self._eff = ({}, frozenset())
+
+    def _hold(self, view: SceneView, now: float) -> tuple[dict[str, int], frozenset[str], list[str]]:
+        """(hostile counts, hostile names that are near, names that have really gone) with the flicker taken out.
+
+        A name stays in the first two for HOSTILE_HOLD_SECONDS after the game last listed it (near, for the second), so a
+        creature that drops in and out of range between two lists is one creature. `gone` is the names that have been
+        unlisted that long: only then is it gone.
+        """
+        gone: list[str] = []
+        for name, count in view.hostile.items():
+            self._held[name] = [count, now]
+        for name in sorted(self._held):
+            if name not in view.hostile and now - self._held[name][1] >= HOSTILE_HOLD_SECONDS:
+                del self._held[name]
+                gone.append(name)
+        for name in view.hostile_near:
+            self._held_near[name] = now
+        for name in list(self._held_near):
+            if name not in view.hostile_near and (name not in self._held or now - self._held_near[name] >= HOSTILE_HOLD_SECONDS):
+                del self._held_near[name]
+        return {n: c for n, (c, _) in self._held.items()}, frozenset(self._held_near), gone
 
     def observe(self, view: SceneView, now: Optional[float] = None) -> list[Posting]:
         """Compare this view with the last one and say who to wake. The first view only sets the baseline."""
         now = self._clock() if now is None else now
         prev, self._prev = self._prev, view
+        hostile, hostile_near, gone = self._hold(view, now)
+        (prev_hostile, prev_near), self._eff = self._eff, (hostile, hostile_near)
         if prev is None:
             return []
         out: list[Posting] = []
@@ -172,23 +210,24 @@ class WakeDetector:
             who = (prev.near | view.near) & view.registered
             out.extend(Posting(npc, "combat_ended", "combat", "The fighting has stopped.") for npc in sorted(who))
 
-        # -- dangerous beings -----------------------------------------------------------------------------------------
+        # -- dangerous beings (the held lists: a name that flickers off the list is the same creature) ------------------
         earshot = view.near & view.registered
-        for name, count in sorted(view.hostile.items()):
-            before = prev.hostile.get(name, 0)
-            close = name in view.hostile_near
-            if count > before:
-                where = "close by" if close else "in the distance"
-                text = (f"A hostile {name} has appeared, {where}." if before == 0
-                        else f"There are now {count} hostile {name}s, {where}.")
+        for name, count in sorted(hostile.items()):
+            before = prev_hostile.get(name, 0)
+            close = name in hostile_near
+            if before == 0:
+                text = (f"A hostile {name} is in range, not known to be attacking." if close
+                        else f"A hostile {name} is far away.")
                 out.extend(Posting(npc, "hostile_seen", name, text) for npc in sorted(earshot))
-            elif close and name not in prev.hostile_near:
-                out.extend(Posting(npc, "hostile_near", name, f"The hostile {name} is closing in.")
+            elif count > before and view.in_combat:   # more of them matters once there is a fight; before that it is the list changing
+                out.extend(Posting(npc, "hostile_seen", name, f"There are now {count} hostile {name}s in range.")
                            for npc in sorted(earshot))
-        for name in sorted(prev.hostile):
-            if name not in view.hostile:
-                out.append(Posting("", "hostile_gone", name, f"The hostile {name} is gone.",
-                                   resolves=("hostile_seen", "hostile_near")))
+            elif close and name not in prev_near:
+                out.extend(Posting(npc, "hostile_near", name, f"The hostile {name} is now in range.")
+                           for npc in sorted(earshot))
+        for name in gone:
+            out.append(Posting("", "hostile_gone", name, f"The hostile {name} is gone.",
+                               resolves=("hostile_seen", "hostile_near")))
 
         # -- NPCs come and go (not while the player's own move is still working through the list) ----------------------
         if not moving:

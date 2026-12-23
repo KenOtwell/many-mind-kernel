@@ -8,7 +8,10 @@ so an idle turn's closing line says so, and what it ends on pulls the reply:
   * "nothing has just happened" when there is none (silence is the default: an NPC with no news spoke 29 of 110 times before, 15 after);
   * the PRESENCE sentence while the player is gone, in the line as well as in the fresh layer (acts at the player 9 of 64, then 1);
   * a DIGEST on a turn with no news: the NPC's task and its last line and when (a greeting repeated 16 of 16 times, then 1 of 16;
-    a task carried on 12 of 16 against 9, and the NPC turned to the player 0 times against 4).
+    a task carried on 12 of 16 against 9, and the NPC turned to the player 0 times against 4);
+  * on a DANGER wake, who is nearby ("Deem-Ja is nearby."), last, so an NPC that would face it alone can call on them (Ken,
+    2026-12-23: Bryst charged a bear by himself; nothing in his prompt named anyone near). An invitation, never an order. And the
+    NPC's own health, when the game has just reported it.
 
 What it must NOT do: it pulls so hard that a promise in the history is lost when the player walks back in (honoured 8 of 16 without
 a line, 0 to 5 with one). So a turn on which the player has just come back gets no line (`AgentNote.player_returned`). Player turns
@@ -36,6 +39,8 @@ _RANK = {
     "player_left": 4,
 }
 _UNRANKED = 5
+# The wakes that say something dangerous is going on: the line then names who is nearby. (`hostile_gone` and `combat_ended` are not.)
+_DANGER = frozenset({"combat_started", "hostile_seen", "hostile_near"})
 
 
 @dataclass
@@ -48,6 +53,12 @@ class AgentNote:
     last_age: float | None = None                                # seconds since it last fired, None = unknown
     player_name: str = ""
     gone_from: str | None = None                                 # None: the player is here (or not known to be gone); "" gone, place unknown
+    nearby_allies: list[str] = field(default_factory=list)       # the other agents in range and not far away
+    health: float | None = None                                  # its own health (0 to 1) when the game reported it a moment ago
+
+    @property
+    def in_danger(self) -> bool:
+        return any(kind in _DANGER for kind, _ in self.wakes)
 
     @property
     def player_returned(self) -> bool:
@@ -60,6 +71,19 @@ def presence_sentence(player_name: str, place: str | None) -> str:
     who = player_name or "The player"
     where = f"has left {place}" if place else "is not here"
     return f"Not present: {who} {where} and cannot see or hear you."
+
+
+def nearby_sentence(names: list[str]) -> str:
+    """"Deem-Ja is nearby." / "Deem-Ja and Bryst are nearby." / "A, B and C are nearby."; "" for nobody."""
+    if not names:
+        return ""
+    if len(names) == 1:
+        return f"{names[0]} is nearby."
+    return f"{', '.join(names[:-1])} and {names[-1]} are nearby."
+
+
+def health_sentence(fraction: float) -> str:
+    return f"Your health is {round(max(0.0, min(1.0, fraction)) * 100)}%."
 
 
 def age_phrase(seconds: float | None) -> str:
@@ -108,6 +132,10 @@ def body(note: AgentNote) -> str:
         text += " " + presence_sentence(note.player_name, note.gone_from)
     if not note.wakes:
         text += " " + digest(note)
+    if note.health is not None:
+        text += " " + health_sentence(note.health)
+    if note.in_danger and note.nearby_allies:
+        text += " " + nearby_sentence(note.nearby_allies)    # last: what ends the line pulls the reply
     return text
 
 

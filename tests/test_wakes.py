@@ -91,33 +91,101 @@ class TestDangerousBeings:
         d.observe(V(listed=["Lydia"], far=["Ysolda"]))
         out = d.observe(V(listed=["Lydia", "Bear"], far=["Ysolda"], hostile={"Bear": 1}, hostile_near=["Bear"], version=2))
         assert kinds(out) == [("Lydia", "hostile_seen", "Bear")]
-        assert out[0].text == "A hostile Bear has appeared, close by."
+        assert out[0].text == "A hostile Bear is in range, not known to be attacking."
 
-    def test_one_seen_far_off_then_closing_in(self):
+    def test_the_words_claim_only_what_the_game_says(self):
+        """2026-12-22: "has appeared, close by" read as a bear on top of them and NPCs charged bears that were out of sight."""
+        d, _ = detector()
+        d.observe(V(listed=["Lydia"]))
+        out = d.observe(V(listed=["Lydia", "Bear"], hostile={"Bear": 1}, hostile_near=["Bear"], version=2))
+        assert "close by" not in out[0].text and "appeared" not in out[0].text
+
+    def test_one_seen_far_off_then_in_range(self):
         d, _ = detector()
         d.observe(V(listed=["Lydia"]))
         far = d.observe(V(listed=["Lydia"], far=["Wolf"], hostile={"Wolf": 1}, version=2))
         near = d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 1}, hostile_near=["Wolf"], version=3))
-        assert kinds(far) == [("Lydia", "hostile_seen", "Wolf")] and "in the distance" in far[0].text
-        assert kinds(near) == [("Lydia", "hostile_near", "Wolf")]
+        assert kinds(far) == [("Lydia", "hostile_seen", "Wolf")] and far[0].text == "A hostile Wolf is far away."
+        assert kinds(near) == [("Lydia", "hostile_near", "Wolf")] and near[0].text == "The hostile Wolf is now in range."
+        assert "closing" not in near[0].text      # nothing measures movement
 
-    def test_more_of_them_is_news_too(self):
+    def test_more_of_them_is_no_news_while_nobody_is_fighting(self):
         d, _ = detector()
         d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 1}, hostile_near=["Wolf"]))
-        out = d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 3}, hostile_near=["Wolf"], version=2))
-        assert kinds(out) == [("Lydia", "hostile_seen", "Wolf")] and "3 hostile Wolfs" in out[0].text
+        assert d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 3}, hostile_near=["Wolf"], version=2)) == []
 
-    def test_one_leaving_is_a_resolution_not_a_wake(self):
+    def test_but_it_is_once_there_is_a_fight(self):
         d, _ = detector()
+        d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 1}, hostile_near=["Wolf"], combat=["Lydia"]))
+        out = d.observe(V(listed=["Lydia", "Wolf"], hostile={"Wolf": 3}, hostile_near=["Wolf"], combat=["Lydia"], version=2))
+        assert kinds(out) == [("Lydia", "hostile_seen", "Wolf")] and "3 hostile Wolfs in range" in out[0].text
+
+    def test_one_leaving_is_a_resolution_not_a_wake_and_comes_after_the_hold(self):
+        d, clock = detector()
         d.observe(V(listed=["Lydia", "Bear"], hostile={"Bear": 1}, hostile_near=["Bear"]))
-        out = d.observe(V(listed=["Lydia"], version=2))
+        assert d.observe(V(listed=["Lydia"], version=2)) == []      # gone from the list: not gone yet
+        clock[0] += wakes.HOSTILE_HOLD_SECONDS
+        out = d.observe(V(listed=["Lydia"], version=3))
         assert len(out) == 1 and out[0].kind == "hostile_gone" and out[0].agent_id == ""
         assert out[0].resolves == ("hostile_seen", "hostile_near")
+        assert d.observe(V(listed=["Lydia"], version=4)) == []      # said once
 
     def test_a_harmless_animal_is_not_a_danger(self):
         d, _ = detector()
         d.observe(V(listed=["Lydia"]))
         assert d.observe(V(listed=["Lydia", "Rabbit"], version=2)) == []  # listed, not marked hostile, not an agent
+
+
+class TestAHostileThatFlickers:
+    """The game lists creatures as they come in and out of range: 27 `hostile_seen` against 5 `hostile_gone` in one session."""
+
+    BEAR = dict(hostile={"Bear": 1}, hostile_near=["Bear"])
+
+    def test_dropping_off_the_list_and_coming_back_is_the_same_bear(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia"]))
+        first = d.observe(V(listed=["Lydia", "Bear"], version=2, **self.BEAR))
+        woken = []
+        for version in range(3, 9):
+            clock[0] += 6                                            # a list every ~6 s
+            woken += d.observe(V(listed=["Lydia"] + (["Bear"] if version % 2 else []), version=version,
+                                 **(self.BEAR if version % 2 else {})))
+        assert kinds(first) == [("Lydia", "hostile_seen", "Bear")] and woken == []
+
+    def test_going_far_and_coming_near_again_is_not_closing_in(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia"]))
+        d.observe(V(listed=["Lydia", "Bear"], version=2, **self.BEAR))
+        clock[0] += 6
+        d.observe(V(listed=["Lydia"], far=["Bear"], hostile={"Bear": 1}, version=3))
+        clock[0] += 6
+        assert d.observe(V(listed=["Lydia", "Bear"], version=4, **self.BEAR)) == []
+
+    def test_one_to_two_to_one_is_no_news(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Bear"], **self.BEAR))
+        out = d.observe(V(listed=["Lydia", "Bear"], hostile={"Bear": 2}, hostile_near=["Bear"], version=2))
+        clock[0] += 6
+        out += d.observe(V(listed=["Lydia", "Bear"], version=3, **self.BEAR))
+        assert out == []
+
+    def test_back_after_the_hold_is_new_again_and_the_old_one_was_declared_gone(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia"]))
+        d.observe(V(listed=["Lydia", "Bear"], version=2, **self.BEAR))
+        clock[0] += wakes.HOSTILE_HOLD_SECONDS
+        gone = d.observe(V(listed=["Lydia"], version=3))
+        clock[0] += 6
+        again = d.observe(V(listed=["Lydia", "Bear"], version=4, **self.BEAR))
+        assert [p.kind for p in gone] == ["hostile_gone"] and kinds(again) == [("Lydia", "hostile_seen", "Bear")]
+
+    def test_a_reset_forgets_what_was_held(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Bear"], **self.BEAR))
+        d.reset()
+        d.observe(V(listed=["Lydia"], version=2))
+        clock[0] += wakes.HOSTILE_HOLD_SECONDS
+        assert d.observe(V(listed=["Lydia"], version=3)) == []      # nothing was held, so nothing is gone
 
 
 class TestNpcsComingAndGoing:
@@ -334,7 +402,7 @@ class TestThroughThePipeline:
             assert routes._wake_board.has("Lydia") and routes._wake_board.has("Belethor")
             await routes.ingest_tick(_turn("Hello everyone!", ["Lydia", "Belethor"]), emit=Frames())
         shown = _block(llm, "Lydia")["wake"]
-        assert [w["what"] for w in shown] == ["A hostile Bear has appeared, close by."]
+        assert [w["what"] for w in shown] == ["A hostile Bear is in range, not known to be attacking."]
         assert isinstance(shown[0]["seconds_ago"], int) and shown[0]["seconds_ago"] >= 0
         assert not routes._wake_board.has("Lydia") and not routes._wake_board.has("Belethor")  # answered, so cleared
 

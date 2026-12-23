@@ -958,9 +958,12 @@ def _closing_note(agent_id: str, ctx: TurnContext) -> closing_line.AgentNote:
     news = [(w.kind, w.text + (f" (x{w.count})" if w.count > 1 else ""))
             for w in _wake_board.pending(agent_id) if not w.silent and w.text]
     last = next((str(m.get("content", "")) for m in reversed(buf.memory.verbatim) if m.get("role") == "assistant"), "") if buf else ""
+    earshot = _accumulator.earshot_ids() or frozenset()
+    allies = [n for n in _accumulator.present_npc_ids() if n != agent_id and n in earshot]
     return closing_line.AgentNote(
         agent_id=agent_id, wakes=news, task=(buf.active_task if buf else "") or "", last_line=last,
-        last_age=_fire_log.since(agent_id), player_name=ctx.player.get("name", ""), gone_from=_presence.gone_from(agent_id))
+        last_age=_fire_log.since(agent_id), player_name=ctx.player.get("name", ""), gone_from=_presence.gone_from(agent_id),
+        nearby_allies=allies, health=_accumulator.recent_health(agent_id))
 
 
 def _build_group_messages(
@@ -1005,12 +1008,13 @@ def _build_group_messages(
 
     # An idle turn ends with a line saying what is happening NOW (progeny/src/closing_line.py), and while the player is gone the
     # fresh layer says so too (measured: both places beat either). Player turns keep the generic instruction.
-    closing, call_ctx = None, turn_context
+    # Who is nearby is read live for every call (idle or a player's turn), like the presence flag: the fresh layer only.
+    closing, call_ctx = None, dc_replace(turn_context, nearby=_accumulator.nearby())
     if idle and closing_line.ENABLED:
         notes = [_closing_note(s.agent_id, turn_context) for s in group.agents if s.tier < 3]
         closing = closing_line.closing_line(notes) or None
         if notes and all(n.gone_from is not None for n in notes):
-            call_ctx = dc_replace(turn_context, player_status=closing_line.presence_sentence(notes[0].player_name, notes[0].gone_from))
+            call_ctx = dc_replace(call_ctx, player_status=closing_line.presence_sentence(notes[0].player_name, notes[0].gone_from))
     messages = prompt_formatter.build_prompt(
         call_ctx, group.agents, all_active_npc_ids,
         harmonic_state=_harmonic_state,

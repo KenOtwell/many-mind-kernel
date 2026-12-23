@@ -36,7 +36,7 @@ class TestTheParts:
         assert cl.wake_clause([]) == "nothing has just happened."
 
     def test_one_item_is_the_item(self):
-        assert cl.wake_clause([("hostile_seen", "A hostile Bear has appeared, close by.")]) == "A hostile Bear has appeared, close by."
+        assert cl.wake_clause([("hostile_seen", "A hostile Bear is in range, not known to be attacking.")]) == "A hostile Bear is in range, not known to be attacking."
 
     def test_several_are_ranked_danger_first_then_a_line_then_arrivals_then_the_player_leaving(self):
         wakes_ = [("player_left", "The player has left The Bannered Mare."), ("arrived", "Belethor has come near."),
@@ -165,7 +165,7 @@ class TestInAnIdleRound:
         news("Lydia")
         llm = IdleLLM()
         await play(llm)
-        assert tail(llm, "Lydia").endswith("Right now: A hostile Bear has appeared, close by. Return only valid JSON matching the response format.")
+        assert tail(llm, "Lydia").endswith("Right now: A hostile Bear is in range, not known to be attacking. Return only valid JSON matching the response format.")
 
     @pytest.mark.asyncio
     async def test_several_wakes_come_most_pressing_first(self):
@@ -174,7 +174,7 @@ class TestInAnIdleRound:
         news("Lydia")
         llm = IdleLLM()
         await play(llm)
-        assert "most pressing: A hostile Bear has appeared, close by. Also: Belethor has come near." in tail(llm, "Lydia")
+        assert "most pressing: A hostile Bear is in range, not known to be attacking. Also: Belethor has come near." in tail(llm, "Lydia")
 
     @pytest.mark.asyncio
     async def test_a_turn_with_no_news_carries_the_task_and_the_last_line(self):
