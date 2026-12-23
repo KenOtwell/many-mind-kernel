@@ -271,6 +271,8 @@ class ScenePlayer(BaseModel):
     yaw: float = Field(0.0, description="Actor.GetAngleZ(), degrees. Which way zero points is unverified.")
     crosshair: Optional[str] = Field(
         None, description="Display name of the actor under the crosshair, if any (Game.GetCurrentCrosshairRef).")
+    sex: Optional[str] = Field(
+        None, description="`male` or `female` (ActorBase.GetSex of the player), when the poller reports it (version 2).")
 
 
 class SceneNpc(BaseModel):
@@ -293,6 +295,22 @@ class SceneNpc(BaseModel):
     left_hand: str = Field("", description="Name of the weapon in the left hand, if any.")
 
 
+class SceneHostile(BaseModel):
+    """A hostile actor near the player that is not a CHIM agent (mostly creatures), from the scene poller (version 2).
+
+    `infonpc` marks a creature `(hostile)` and never `(in combat)`; `in_combat` here is Actor.IsInCombat on it.
+    """
+    name: str
+    x: float
+    y: float
+    z: float
+    distance: float = 0.0
+    in_combat: bool = Field(False, description="Actor.IsInCombat on the hostile.")
+    player_sees: bool = Field(False, description="The player has line of sight to it (Actor.HasLOS).")
+    targets_player: bool = Field(False, description="Its combat target is the player.")
+    target: str = Field("", description="Display name of its combat target, if it has one.")
+
+
 class SceneSnapshot(BaseModel):
     """Falcon → Progeny: the latest `mmk_scene` poll (papyrus/MMKSetBehavior.psc), stamped on ticks.
 
@@ -305,6 +323,7 @@ class SceneSnapshot(BaseModel):
     age_ms: int = 0
     player: ScenePlayer
     npcs: list[SceneNpc] = Field(default_factory=list)
+    hostiles: list[SceneHostile] = Field(default_factory=list, description="Hostile non-agents, nearest first (version 2).")
 
 
 class TickPackage(BaseModel):
@@ -553,9 +572,12 @@ class AckResponse(BaseModel):
 class LineSettlement(BaseModel):
     """Falcon -> Progeny, frame type `settlement`: what became of one generated line.
 
-    An ESTIMATE from delivery time, the line's length (the WAV's duration once synthesis has
+    Mostly an ESTIMATE from delivery time, the line's length (the WAV's duration once synthesis has
     finished, else characters at a fixed speaking rate) and whether the player spoke in between.
-    The game reports nothing about playback, so `cut_off` and `never_spoken` are heuristics.
+    Two things the game does show: it asks Falcon for the line's audio when it starts to speak it
+    (a line it never asks for was skipped: `never_spoken`), and it reports a line it has spoken as
+    a `_speech` event about 0.15 s after the audio ends (`played`, `basis` `echo`). `cut_off` is
+    still a heuristic.
     `(turn_id, agent_id)` identifies the line (one utterance per agent per turn).
     """
     turn_id: UUID
@@ -564,7 +586,12 @@ class LineSettlement(BaseModel):
     status: Literal["played", "cut_off", "never_spoken"]
     fraction: float = Field(1.0, ge=0.0, le=1.0, description="Share of the line estimated to have been spoken.")
     spoken_text: str = Field("", description="The estimated-spoken part of the text (cut at a word boundary).")
-    basis: Literal["wav", "text"] = Field("text", description="What the duration estimate came from.")
+    basis: Literal["wav", "text", "echo"] = Field(
+        "text",
+        description="What the verdict came from: `text` = length in characters at a fixed rate, `wav` = the "
+                    "synthesized audio's duration (the game fetched it), `echo` = the game itself reported the "
+                    "line as spoken (a `_speech` event by the NPC), which is the one non-estimate.",
+    )
     delivered_at: datetime
     settled_at: datetime
 

@@ -27,7 +27,7 @@ class TestParse:
     def test_the_full_payload(self):
         snap = parse_mmk_scene(PAYLOAD)
         assert snap["version"] == 1 and snap["radius"] == 3000
-        assert snap["player"] == {"x": -23818, "y": -3562, "z": 5321, "yaw": 87, "crosshair": "Lydia"}
+        assert snap["player"] == {"x": -23818, "y": -3562, "z": 5321, "yaw": 87, "crosshair": "Lydia", "sex": None}
         lydia, hulda = snap["npcs"]
         assert lydia == {
             "name": "Lydia", "x": -23700, "y": -3500, "z": 5321, "yaw": 262, "heading": 3,

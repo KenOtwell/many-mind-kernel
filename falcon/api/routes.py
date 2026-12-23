@@ -81,7 +81,7 @@ _waiters: list[_Waiter] = []
 
 # Falcon's estimate of what became of each line handed to the game, and who holds the speech floor
 # (see speech_ledger.py). The poll loop turns its output into `settlement` and `floor` frames.
-_ledger = SpeechLedger()
+_ledger = SpeechLedger(evidence=True)  # production: the plugin's audio requests and `_speech` reports count
 _LEDGER_POLL_SECONDS = 0.2
 
 # Generated WAVs, named by the md5 of the wire text; the CHIM plugin downloads them from
@@ -323,7 +323,7 @@ async def comm_endpoint_catchall(request: Request) -> Response:
     )
     audio = SOUNDCACHE_URL.search(request_path)
     if audio is not None and request.method in ("GET", "HEAD"):
-        return await _serve_audio(request_path, audio.group(1).lower())
+        return await _serve_audio(request_path, audio.group(1).lower(), count=request.method == "GET")
     if not request_path.endswith(_KNOWN_PATH_ENDINGS):
         # The plugin's URLs are not all known; whatever it asks for that nothing handles must be visible.
         logger.info("Unrecognised request: %s %s", request.method, request_path)
@@ -402,7 +402,8 @@ async def _handle_skse_request(request: Request) -> Response:
     if scene_payload is not None:
         snapshot = parse_mmk_scene(scene_payload)
         if snapshot is not None and _tick_accumulator is not None:
-            _tick_accumulator.update_scene(snapshot)
+            if _tick_accumulator.update_scene(snapshot):
+                await _tick_accumulator.note_player_sex(snapshot["player"].get("sex"))
         return _empty()
 
     if parsed.event_type in PLAYER_INPUT_TYPES:
@@ -471,6 +472,12 @@ async def _handle_skse_request(request: Request) -> Response:
             logger.info("ADDNPC arrived: path=%s type=%s parsed=%s name=%s profile=%s data=%.120s",
                         request_path, parsed.event_type, parsed_data is not None,
                         npc_name, request_profile, parsed.data)
+
+        if parsed.event_type == "_speech" and parsed_data:
+            # The game reports an NPC's line as spoken, about 0.15 s after its audio ended: ground truth
+            # for the ledger (the player's own `_speech` matches no generated line and does nothing).
+            if _ledger.speech_echo(str(parsed_data.get("speaker") or ""), str(parsed_data.get("speech") or "")):
+                logger.info("Line confirmed spoken by the game: %s", str(parsed_data.get("speaker")))
 
         event = TypedEvent(
             event_type=parsed.event_type,
@@ -553,7 +560,7 @@ def _scene_payload(parsed) -> Optional[str]:
     return None
 
 
-async def _serve_audio(request_path: str, key: str) -> Response:
+async def _serve_audio(request_path: str, key: str, count: bool = True) -> Response:
     """The WAV the plugin asked for, waiting for its synthesis if that is still running."""
     pending = _sound_cache.is_pending(key)
     logger.info("Audio request: %s (key %s, %s)", request_path, key, "synthesis pending" if pending else "not pending")
@@ -563,14 +570,20 @@ async def _serve_audio(request_path: str, key: str) -> Response:
         for text in reversed(_recent_texts):
             if key == audio_key(text.lower()):
                 logger.warning("Audio request %s is the md5 of the LOWERCASED text %r; serving that line's file", key, text)
-                path = await _sound_cache.get(audio_key(text), _AUDIO_WAIT_SECONDS)
+                key = audio_key(text)
+                path = await _sound_cache.get(key, _AUDIO_WAIT_SECONDS)
                 break
     if path is None:
         logger.warning("Audio request for %s: no such file in %s (recent lines: %s)", key, _sound_cache.directory,
                        "; ".join(f"{audio_key(x)[:8]}={x[:24]!r}" for x in list(_recent_texts)[-3:]) or "none")
+        if count:
+            _ledger.audio_failed(key)  # asked for and not there: that line cannot be heard
         return Response(content=b"", status_code=404, media_type="text/plain")
     data = await asyncio.to_thread(path.read_bytes)
     logger.info("Audio served: %s (%d bytes)", key, len(data))
+    if count:
+        # The plugin speaks a line the moment it has its audio: that is when it started.
+        _ledger.audio_served(key, _wav_seconds(str(path)))
     return Response(content=data, media_type="audio/x-wav")
 
 

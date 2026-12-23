@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 from falcon.src.speech_merge import SpeechMerger, speech_text_key
@@ -58,6 +59,12 @@ class TickAccumulator:
         # load, just BEFORE `init`). Stamped on every TickPackage. Deliberately not cleared with
         # the NPC registry: clear_npcs() runs on that `init`, after the name has arrived.
         self._player_name: Optional[str] = None
+        # The player's sex, from the scene poll (the game's own `playerinfo` has none). Announced to Progeny
+        # as a synthetic `playerinfo` event carrying `sex`, the key Progeny already reads.
+        self._player_sex: Optional[str] = None
+        # Hostile name -> in_combat as last logged, so a change is logged once (answers whether
+        # Actor.IsInCombat works on creatures, which `infonpc` never marks).
+        self._hostile_logged: dict[str, bool] = {}
         # The latest in-game scene poll (`mmk_scene`), kept OUT of the event buffer: it is data for
         # Progeny's geometry, never prompt text, and it arrives every couple of seconds.
         self._scene: Optional[SceneSnapshot] = None
@@ -203,7 +210,43 @@ class TickAccumulator:
             logger.warning("mmk_scene: snapshot rejected: %.120s", snapshot)
             return False
         self._scene_at = time.monotonic()
+        self._log_hostiles(self._scene)
         return True
+
+    def _log_hostiles(self, scene: SceneSnapshot) -> None:
+        """Log each hostile when first seen and whenever its in-combat state changes."""
+        current = {h.name: h for h in scene.hostiles}
+        for name, hostile in current.items():
+            if self._hostile_logged.get(name) != hostile.in_combat:
+                logger.info("Hostile in scene: %s at %.0f units, in_combat=%s player_sees=%s targets_player=%s target=%s",
+                            name, hostile.distance, hostile.in_combat, hostile.player_sees,
+                            hostile.targets_player, hostile.target or "-")
+        self._hostile_logged = {name: hostile.in_combat for name, hostile in current.items()}
+
+    async def note_player_sex(self, sex: Optional[str]) -> bool:
+        """The scene poll reports the player's sex: keep it, and tell Progeny once (and again if it changes).
+
+        Progeny reads `sex` from a parsed `playerinfo`, so the news rides the tick as one, with the name
+        when known. Returns True when something was announced.
+        """
+        if sex not in ("male", "female"):
+            return False
+        async with self._lock:
+            if sex == self._player_sex:
+                return False
+            self._player_sex = sex
+            parsed = {"sex": sex}
+            if self._player_name:
+                parsed["name"] = self._player_name
+            self._buffer.append(TypedEvent(
+                event_type="playerinfo", local_ts=datetime.now(timezone.utc).isoformat(), game_ts=0.0,
+                raw_data=f'sex:"{sex}"', parsed_data=parsed,
+            ))
+        logger.info("Player sex from the scene poll: %s", sex)
+        return True
+
+    def get_player_sex(self) -> Optional[str]:
+        return self._player_sex
 
     def get_scene_age(self) -> Optional[float]:
         """Seconds since the latest scene poll, or None if there is none (for /health)."""

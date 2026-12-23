@@ -215,7 +215,7 @@ def parse_mmk_scene(data: str) -> Optional[dict]:
     Tolerant: a malformed NPC record is skipped, missing trailing fields default, and a newer
     version is still read as far as it matches. Never raises.
     """
-    snapshot: dict = {"version": 1, "radius": 0.0, "player": None, "npcs": []}
+    snapshot: dict = {"version": 1, "radius": 0.0, "player": None, "npcs": [], "hostiles": []}
     for record in (data or "").split(";"):
         fields = record.split("~")
         kind = fields[0].strip()
@@ -224,11 +224,22 @@ def parse_mmk_scene(data: str) -> Optional[dict]:
             snapshot["radius"] = _num(fields[2] if len(fields) > 2 else "0")
         elif kind == "P" and len(fields) >= 4:
             crosshair = fields[5].strip() if len(fields) > 5 else ""
+            sex_code = fields[6].strip() if len(fields) > 6 else ""
             snapshot["player"] = {
                 "x": _num(fields[1]), "y": _num(fields[2]), "z": _num(fields[3]),
                 "yaw": _num(fields[4]) if len(fields) > 4 else 0.0,
                 "crosshair": crosshair or None,
+                "sex": {"0": "male", "1": "female"}.get(sex_code),
             }
+        elif kind == "H" and len(fields) >= 6 and fields[1].strip():
+            hostile_flags = (fields[6] if len(fields) > 6 else "").upper()
+            snapshot["hostiles"].append({
+                "name": fields[1].strip(),
+                "x": _num(fields[2]), "y": _num(fields[3]), "z": _num(fields[4]), "distance": _num(fields[5]),
+                "in_combat": "C" in hostile_flags, "player_sees": "L" in hostile_flags,
+                "targets_player": "P" in hostile_flags,
+                "target": (fields[7] if len(fields) > 7 else "").strip(),
+            })
         elif kind == "N" and len(fields) >= 5 and fields[1].strip():
             def at(i: int, default: str = "") -> str:
                 return fields[i] if len(fields) > i else default

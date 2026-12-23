@@ -9,21 +9,27 @@
 ;   NPCName|command|FreeRoam                   end AIAgent's Follow/Wait/MoveTo/Seat/Travel orders
 ;   NPCName|command|SceneWatch@on|off          start or stop the scene poller (below); the NPC name is ignored
 ;
-; Scene poller: every SCENE_INTERVAL seconds the quest reports where the player and the nearest
-; CHIM agents are, so Falcon can hand Progeny real geometry (who faces whom, who stands how far
-; away, who has a weapon out). It sends one `setconf` with the key `mmk_scene`, a transport CHIM
-; itself uses, through AIAgentFunctions.logMessage("mmk_scene@<payload>", "setconf"). Falcon keeps the
-; latest report as data; it never becomes an event or prompt text. Payload, version 1 (whole game
-; units and degrees; `;` between records, `~` between fields):
+; Scene poller: every SCENE_INTERVAL seconds the quest reports where the player, the nearest
+; CHIM agents and the nearest hostile creatures are, so Falcon can hand Progeny real geometry (who
+; faces whom, who stands how far away, who has a weapon out, what is closing in). It sends one
+; `setconf` with the key `mmk_scene`, a transport CHIM itself uses, through
+; AIAgentFunctions.logMessage("mmk_scene@<payload>", "setconf"). Falcon keeps the latest report as
+; data; it never becomes an event or prompt text. Payload, version 2 (whole game units and
+; degrees; `;` between records, `~` between fields; version 1 had no sex and no H records):
 ;
-;   S~1~<radius>
-;   P~x~y~z~yaw~<name of the actor under the crosshair, or empty>
+;   S~2~<radius>
+;   P~x~y~z~yaw~<name of the actor under the crosshair, or empty>~<sex: 0 male, 1 female, or empty>
 ;   N~name~x~y~z~yaw~heading~playerHeading~distance~flags~rightHand~leftHand      (up to SCENE_MAX_NPCS, nearest first)
+;   H~name~x~y~z~distance~flags~target      (hostile actors that are NOT CHIM agents, mostly creatures; up to
+;                                            SCENE_MAX_HOSTILES, nearest first; found with MiscUtil.ScanCellNPCs)
 ;
 ;   yaw           Actor.GetAngleZ(). Which compass direction zero is: unverified.
 ;   heading       the NPC's GetHeadingAngle toward the player: -180..180, 0 = the NPC's body faces the player
 ;   playerHeading the player's GetHeadingAngle toward the NPC: 0 = the player faces the NPC
 ;   flags         D weapon drawn, C in combat, S in a scene, F in the vanilla follower faction
+;   H flags       C Actor.IsInCombat (CHIM's infonpc never marks a creature as in combat: this answers whether
+;                 the call works on creatures), L the player has line of sight to it, P its combat target is the
+;                 player. `target` is the display name of its combat target, or empty.
 ;
 ; The poller starts by itself in a new game (OnInit) and on the first command this quest receives;
 ; the on/off state is saved with the game. It sends nothing while no agent is near (one empty report
@@ -155,6 +161,7 @@ float Property PERFORM_MAX_SECONDS = 900.0 AutoReadOnly
 float Property SCENE_INTERVAL = 2.0    AutoReadOnly   ; seconds between reports
 float Property SCENE_RADIUS   = 3000.0 AutoReadOnly   ; game units (about 43 m) around the player
 int   Property SCENE_MAX_NPCS = 12     AutoReadOnly   ; nearest first; keeps the report well under a URL limit
+int   Property SCENE_MAX_HOSTILES = 8  AutoReadOnly   ; nearest hostile non-agents
 
 ; StorageUtil keys (per-NPC saved rank, and a global list of NPCs currently swapped out)
 String Property KEY_RANK = "MMK_SongFollowerRank" AutoReadOnly
@@ -178,6 +185,7 @@ float sceneDue = 0.0
 bool  sceneOn = false
 bool  sceneInit = false      ; the poller has been started once (so a later "off" is respected)
 int   lastSceneCount = 0
+String hostileRecs = ""    ; filled by CollectHostiles for the report being built
 
 ; ---------------------------------------------------------------------------
 ; Registration and dispatch
@@ -591,6 +599,99 @@ String Function HandName(Actor a, bool left)
     return ""
 EndFunction
 
+; The player's sex as the poller reports it: "0" male, "1" female, "" when unknown.
+String Function SexCode(Actor a)
+    ActorBase ab = a.GetActorBase()
+    if !ab
+        return ""
+    endif
+    int sex = ab.GetSex()
+    if sex == 0
+        return "0"
+    elseif sex == 1
+        return "1"
+    endif
+    return ""
+EndFunction
+
+bool Function IsListed(Actor[] list, int total, Actor a)
+    int i = 0
+    while i < total
+        if list[i] == a
+            return true
+        endif
+        i += 1
+    endwhile
+    return false
+EndFunction
+
+String Function HostileRecord(Actor h, Actor player, float distance)
+    String flags = ""
+    if h.IsInCombat()
+        flags += "C"
+    endif
+    if player.HasLOS(h)
+        flags += "L"
+    endif
+    String targetName = ""
+    Actor target = h.GetCombatTarget()
+    if target
+        targetName = target.GetDisplayName()
+        if target == player
+            flags += "P"
+        endif
+    endif
+    return ";H~" + h.GetDisplayName() + "~" + (h.GetPositionX() as int) + "~" + (h.GetPositionY() as int) \
+        + "~" + (h.GetPositionZ() as int) + "~" + (distance as int) + "~" + flags + "~" + targetName
+EndFunction
+
+; Hostile actors within the scene radius that CHIM does not list as agents (bears, wolves, bandits not
+; added to CHIM), nearest first. Their records go into hostileRecs; returns how many.
+int Function CollectHostiles(Actor player, Actor[] agents, int agentTotal)
+    hostileRecs = ""
+    Actor[] around = MiscUtil.ScanCellNPCs(player, SCENE_RADIUS, None, true)
+    if !around
+        return 0
+    endif
+    int n = around.Length
+    if n > 128
+        n = 128
+    endif
+    float[] dist = new float[128]
+    bool[] used = new bool[128]
+    int i = 0
+    while i < n
+        Actor h = around[i]
+        dist[i] = 999999.0
+        if h && h != player && !h.IsDisabled() && h.IsHostileToActor(player) && !IsListed(agents, agentTotal, h)
+            dist[i] = player.GetDistance(h)
+        endif
+        i += 1
+    endwhile
+    int count = 0
+    bool more = true
+    while more && count < SCENE_MAX_HOSTILES
+        int best = -1
+        float bestDist = 999999.0
+        i = 0
+        while i < n
+            if !used[i] && dist[i] <= SCENE_RADIUS && dist[i] < bestDist
+                best = i
+                bestDist = dist[i]
+            endif
+            i += 1
+        endwhile
+        if best < 0
+            more = false
+        else
+            used[best] = true
+            hostileRecs += HostileRecord(around[best], player, bestDist)
+            count += 1
+        endif
+    endwhile
+    return count
+EndFunction
+
 String Function SceneRecord(Actor a, Actor player, float distance)
     String flags = ""
     if a.IsWeaponDrawn()
@@ -611,8 +712,8 @@ String Function SceneRecord(Actor a, Actor player, float distance)
         + "~" + (distance as int) + "~" + flags + "~" + HandName(a, false) + "~" + HandName(a, true)
 EndFunction
 
-; Report the player and the nearest CHIM agents. Quiet when nobody is near (one empty report as
-; the last agent leaves, so Falcon knows the scene emptied).
+; Report the player, the nearest CHIM agents and the nearest hostile non-agents. Quiet when nobody is
+; near (one empty report as the last one leaves, so Falcon knows the scene emptied).
 Function PollScene()
     Actor player = Game.GetPlayer()
     if !player
@@ -626,7 +727,8 @@ Function PollScene()
     if total > 128
         total = 128
     endif
-    if total == 0 && lastSceneCount == 0
+    int hostiles = CollectHostiles(player, near, total)
+    if total == 0 && hostiles == 0 && lastSceneCount == 0
         return
     endif
 
@@ -643,9 +745,10 @@ Function PollScene()
         i += 1
     endwhile
 
-    String msg = "S~1~" + (SCENE_RADIUS as int)
+    String msg = "S~2~" + (SCENE_RADIUS as int)
     msg += ";P~" + (player.GetPositionX() as int) + "~" + (player.GetPositionY() as int) \
-        + "~" + (player.GetPositionZ() as int) + "~" + (player.GetAngleZ() as int) + "~" + CrosshairName()
+        + "~" + (player.GetPositionZ() as int) + "~" + (player.GetAngleZ() as int) + "~" + CrosshairName() \
+        + "~" + SexCode(player)
 
     int count = 0
     bool more = true
@@ -669,8 +772,9 @@ Function PollScene()
         endif
     endwhile
 
+    msg += hostileRecs
     AIAgentFunctions.logMessage("mmk_scene@" + msg, "setconf")
-    lastSceneCount = count
+    lastSceneCount = count + hostiles
 EndFunction
 
 ; ---------------------------------------------------------------------------
