@@ -326,6 +326,22 @@ class SceneSnapshot(BaseModel):
     hostiles: list[SceneHostile] = Field(default_factory=list, description="Hostile non-agents, nearest first (version 2).")
 
 
+class ActorDataUpdate(BaseModel):
+    """Falcon -> Progeny: one piece of structured actor state the CHIM plugin POSTs to `/gamedata.php`.
+
+    DATA, never prompt text: it arrives in `TickPackage.actor_data`, not as an event. `kind` is `equipment`,
+    `stats`, `inventory`, `spells` or `furniture` (a key the plugin adds later is passed through under its own
+    name). `data` is the plugin's JSON for that kind, unchanged except that an inventory is cut to its first
+    300 entries. Falcon sends the latest of each (actor, kind) when it changes, and everything again after
+    Progeny reconnects.
+    """
+    actor_name: str
+    actor_type: str = Field("npc", description="`npc` or `player`, as the plugin says.")
+    kind: str
+    game_ts: float = 0.0
+    data: Any = None
+
+
 class TickPackage(BaseModel):
     """
     Falcon → Progeny: one tick window of typed SKSE events.
@@ -355,6 +371,11 @@ class TickPackage(BaseModel):
         default=None,
         description="The latest in-game scene poll (positions, headings, weapon and combat flags), at "
                     "most about a minute old; None when the poller is not running.",
+    )
+    actor_data: list[ActorDataUpdate] = Field(
+        default_factory=list,
+        description="Equipment, stats, inventory, spells and furniture the plugin reported since the last "
+                    "tick (latest per actor and kind), and all of it again after a reconnect.",
     )
 
 

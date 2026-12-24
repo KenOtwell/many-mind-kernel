@@ -28,7 +28,7 @@ from shared.constants import PLAYER_INPUT_TYPES
 
 from falcon.src.wire_protocol import parse_event, format_turn_response
 from falcon.src import progeny_protocol
-from falcon.src.event_parsers import parse_mmk_scene, parse_typed_data
+from falcon.src.event_parsers import parse_gamedata, parse_mmk_scene, parse_typed_data
 from falcon.src.speech_audio import SOUNDCACHE_URL, SoundCache, audio_key, speech_text
 from falcon.src.speech_ledger import LineInfo, SpeechLedger
 from falcon.src.tick_accumulator import TickAccumulator
@@ -325,6 +325,15 @@ async def comm_endpoint_catchall(request: Request) -> Response:
     audio = SOUNDCACHE_URL.search(request_path)
     if audio is not None and request.method in ("GET", "HEAD"):
         return await _serve_audio(request_path, audio.group(1).lower(), count=request.method == "GET")
+    if request_path.endswith("gamedata.php"):
+        # Structured actor state (equipment, stats, inventory, spells, furniture) as a JSON body, not a wire event.
+        body = (await request.body()).decode("utf-8", errors="replace")
+        updates = parse_gamedata(body)
+        if not updates:
+            logger.warning("gamedata.php: unusable body: %.120s", body)
+        elif _tick_accumulator is not None:
+            _tick_accumulator.update_actor_data(updates)
+        return _empty()
     if not request_path.endswith(_KNOWN_PATH_ENDINGS):
         # The plugin's URLs are not all known; whatever it asks for that nothing handles must be visible.
         logger.info("Unrecognised request: %s %s", request.method, request_path)
@@ -870,6 +879,8 @@ async def _pump_ledger() -> None:
     if connected and progeny_protocol.connect_count != _announced_connection:
         _announced_connection = progeny_protocol.connect_count
         floor_changes = [_ledger.floor()]  # the current state supersedes any older change
+        if _tick_accumulator is not None:
+            _tick_accumulator.mark_actor_data_dirty()  # a reconnected Progeny has none of it
         _floor_resend = False
     elif connected and _floor_resend and not floor_changes:
         floor_changes = [_ledger.floor()]

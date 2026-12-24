@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
-from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
+from shared.schemas import ActorDataUpdate, SceneSnapshot, TickPackage, TypedEvent
 from progeny.src.conversation_partner import (
     Being, ConversationPartner, parse_being_list, parse_participants,
 )
@@ -257,6 +257,11 @@ class EventAccumulator:
         # text: it arrives as TickPackage.scene, not as an event. None when the poller is not running
         # or its last report was stale. Nothing reads it yet (partner stage 2 and the goal check will).
         self.scene: Optional[SceneSnapshot] = None
+        # Structured actor state the plugin reported (equipment, stats, inventory, spells, furniture), latest per
+        # actor and kind: {actor name: {kind: ActorDataUpdate}}. DATA, never prompt text; it arrives as
+        # TickPackage.actor_data. Not cleared by init or wipe (Falcon keeps it and sends it again after a
+        # reconnect). Nothing reads it yet.
+        self.actor_data: dict[str, dict[str, ActorDataUpdate]] = {}
         # Everyone the game lists as in range (latest `infonpc`), with far-away and status; None = never
         # seen one. `_earshot_beings` is the same list as {name: far_away}.
         self._beings: Optional[list[Being]] = None
@@ -312,6 +317,8 @@ class EventAccumulator:
         if package.player_name and package.player_name.strip():
             self.player_name = package.player_name.strip()
         self.scene = package.scene  # replaced every tick: a missing scene means "no fresh poll"
+        for update in package.actor_data:
+            self.actor_data.setdefault(update.actor_name, {})[update.kind] = update
 
         # Coarse earshot: all active NPCs in loaded cells can hear each other
         self._update_coarse_earshot(active_ids)

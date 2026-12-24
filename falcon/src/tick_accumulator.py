@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 from falcon.src.speech_merge import SpeechMerger, speech_text_key
-from shared.schemas import SceneSnapshot, TickPackage, TypedEvent
+from shared.schemas import ActorDataUpdate, SceneSnapshot, TickPackage, TypedEvent
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # off, or a load) and positions this old describe a different moment.
 SCENE_MAX_AGE_SECONDS = 60.0
 
+
+# How many (actor, kind) states Falcon keeps; the oldest is forgotten beyond this.
+MAX_ACTOR_DATA_ENTRIES = 2000
 
 class TickAccumulator:
     """
@@ -62,6 +65,10 @@ class TickAccumulator:
         # The player's sex, from the scene poll (the game's own `playerinfo` has none). Announced to Progeny
         # as a synthetic `playerinfo` event carrying `sex`, the key Progeny already reads.
         self._player_sex: Optional[str] = None
+        # Latest structured state per (actor, kind) from /gamedata.php, and which of it still has to ride a tick.
+        # Kept across init and wipe (equipment does not change with a load); sent again after Progeny reconnects.
+        self._actor_data: dict[tuple[str, str], ActorDataUpdate] = {}
+        self._actor_dirty: set[tuple[str, str]] = set()
         # Hostile name -> in_combat as last logged, so a change is logged once (answers whether
         # Actor.IsInCombat works on creatures, which `infonpc` never marks).
         self._hostile_logged: dict[str, bool] = {}
@@ -245,6 +252,34 @@ class TickAccumulator:
         logger.info("Player sex from the scene poll: %s", sex)
         return True
 
+    def update_actor_data(self, updates: list[dict]) -> int:
+        """Keep the latest equipment/stats/inventory/spells/furniture the plugin reported. Returns how many were kept.
+
+        Sync and lock-free like update_scene (one event loop); _fire_tick reads and clears the dirty set in one step.
+        """
+        kept = 0
+        for raw in updates:
+            try:
+                update = ActorDataUpdate.model_validate(raw)
+            except Exception:
+                logger.warning("gamedata: update rejected: %.120s", raw)
+                continue
+            key = (update.actor_name, update.kind)
+            if key not in self._actor_data:
+                logger.info("Actor data: %s %s (first report)", update.actor_name, update.kind)
+                if len(self._actor_data) >= MAX_ACTOR_DATA_ENTRIES:  # bounded: forget the oldest
+                    oldest = next(iter(self._actor_data))
+                    del self._actor_data[oldest]
+                    self._actor_dirty.discard(oldest)
+            self._actor_data[key] = update
+            self._actor_dirty.add(key)
+            kept += 1
+        return kept
+
+    def mark_actor_data_dirty(self) -> None:
+        """Send everything kept again on the next tick (Progeny reconnected and has lost its copy)."""
+        self._actor_dirty = set(self._actor_data)
+
     def get_player_sex(self) -> Optional[str]:
         return self._player_sex
 
@@ -284,6 +319,8 @@ class TickAccumulator:
             player_name = self._player_name
             scene = self._scene
             scene_age = now - self._scene_at
+            actor_data = [self._actor_data[key] for key in self._actor_dirty if key in self._actor_data]
+            self._actor_dirty.clear()
 
         elapsed_ms = int((now - self._last_tick_time) * 1000)
         self._last_tick_time = now
@@ -293,6 +330,7 @@ class TickAccumulator:
             tick_interval_ms=elapsed_ms,
             active_npc_ids=active_ids,
             player_name=player_name,
+            actor_data=actor_data,
             scene=(scene.model_copy(update={"age_ms": int(scene_age * 1000)})
                    if scene is not None and scene_age <= SCENE_MAX_AGE_SECONDS else None),
         )

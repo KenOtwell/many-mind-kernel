@@ -209,6 +209,37 @@ def _num(value: str, default: float = 0.0) -> float:
         return default
 
 
+# The plugin POSTs structured actor data as JSON to /gamedata.php: {"actor_name", "actor_type", "gamets", "timestamp"}
+# plus ONE of equipment / stats / items / spells / furniture (seen 2026-12-21 and 24). Each becomes one update.
+_GAMEDATA_META = frozenset({"actor_name", "actor_type", "gamets", "timestamp"})
+_GAMEDATA_KINDS = {"items": "inventory"}
+MAX_INVENTORY_ENTRIES = 300
+
+
+def parse_gamedata(body: str) -> list[dict]:
+    """A /gamedata.php JSON body -> a list of ActorDataUpdate dicts (empty when it is not usable). Never raises."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    name = str(payload.get("actor_name") or "").strip()
+    if not name:
+        return []
+    actor_type = str(payload.get("actor_type") or "npc").strip().lower() or "npc"
+    game_ts = _num(payload.get("gamets"), 0.0)
+    updates = []
+    for key, value in payload.items():
+        if key in _GAMEDATA_META:
+            continue
+        kind = _GAMEDATA_KINDS.get(key, str(key))
+        if kind == "inventory" and isinstance(value, list) and len(value) > MAX_INVENTORY_ENTRIES:
+            value = value[:MAX_INVENTORY_ENTRIES]
+        updates.append({"actor_name": name, "actor_type": actor_type, "kind": kind, "game_ts": game_ts, "data": value})
+    return updates
+
+
 def parse_mmk_scene(data: str) -> Optional[dict]:
     """mmk_scene payload → SceneSnapshot dict (see shared.schemas), or None when there is no player record.
 
