@@ -21,7 +21,13 @@
 ;   P~x~y~z~yaw~<name of the actor under the crosshair, or empty>~<sex: 0 male, 1 female, or empty>
 ;   N~name~x~y~z~yaw~heading~playerHeading~distance~flags~rightHand~leftHand      (up to SCENE_MAX_NPCS, nearest first)
 ;   H~name~x~y~z~distance~flags~target      (hostile actors that are NOT CHIM agents, mostly creatures; up to
-;                                            SCENE_MAX_HOSTILES, nearest first; found with MiscUtil.ScanCellNPCs)
+;                                            SCENE_MAX_HOSTILES, nearest first; found with
+;                                            PO3_SKSEFunctions.GetActorsByProcessingLevel(0), the actors near the
+;                                            player that the game is actively processing)
+;
+; History: MiscUtil.ScanCellNPCs (PapyrusUtil) was tried first and crashed Skyrim VR 1.4.15 with an access
+; violation inside PapyrusUtil.dll on the first poll after a load (Crash Logger report 2026-12-24, call stack
+; CollectHostiles -> ScanCellNPCs). Do not use it here. The poll also skips the loading screen.
 ;
 ;   yaw           Actor.GetAngleZ(). Which compass direction zero is: unverified.
 ;   heading       the NPC's GetHeadingAngle toward the player: -180..180, 0 = the NPC's body faces the player
@@ -646,10 +652,11 @@ String Function HostileRecord(Actor h, Actor player, float distance)
 EndFunction
 
 ; Hostile actors within the scene radius that CHIM does not list as agents (bears, wolves, bandits not
-; added to CHIM), nearest first. Their records go into hostileRecs; returns how many.
+; added to CHIM), nearest first. Their records go into hostileRecs; returns how many. The candidates are the
+; actors at processing level 0 (high: the ones near the player that the game is running AI for).
 int Function CollectHostiles(Actor player, Actor[] agents, int agentTotal)
     hostileRecs = ""
-    Actor[] around = MiscUtil.ScanCellNPCs(player, SCENE_RADIUS, None, true)
+    Actor[] around = PO3_SKSEFunctions.GetActorsByProcessingLevel(0)
     if !around
         return 0
     endif
@@ -663,7 +670,7 @@ int Function CollectHostiles(Actor player, Actor[] agents, int agentTotal)
     while i < n
         Actor h = around[i]
         dist[i] = 999999.0
-        if h && h != player && !h.IsDisabled() && h.IsHostileToActor(player) && !IsListed(agents, agentTotal, h)
+        if h && h != player && !h.IsDead() && !h.IsDisabled() && h.Is3DLoaded() && h.IsHostileToActor(player) && !IsListed(agents, agentTotal, h)
             dist[i] = player.GetDistance(h)
         endif
         i += 1
@@ -717,6 +724,11 @@ EndFunction
 Function PollScene()
     Actor player = Game.GetPlayer()
     if !player
+        return
+    endif
+    ; Not while a save is loading or the player's cell is not attached: the first version polled mid-load
+    ; and the game crashed.
+    if UI.IsMenuOpen("Loading Menu") || !player.Is3DLoaded() || !player.GetParentCell()
         return
     endif
     Actor[] near = AIAgentFunctions.findAllNearbyAgents()
