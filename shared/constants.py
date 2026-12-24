@@ -56,7 +56,10 @@ MOOD_TO_AXIS: dict[int, int | None] = {
 # among accumulated events and decide when to respond. This is a semantic
 # label for event classification, not a flow-control gate.
 # ginputtext = voice-transcribed input from CHIM open mic (STT result).
-PLAYER_INPUT_TYPES: frozenset[str] = frozenset({"inputtext", "inputtext_s", "ginputtext"})
+# ginputtext_s = what the CHIM 2.5 plugin really sends for an open-mic STT result (seen 2026-12-23: the
+# data is "Ken:going hunting."). Until it was listed here every spoken line was transcribed and then
+# treated as an ordinary event: no turn, no held stream, no purge of stale speech.
+PLAYER_INPUT_TYPES: frozenset[str] = frozenset({"inputtext", "inputtext_s", "ginputtext", "ginputtext_s"})
 
 # Events handled locally by Falcon
 # request  : SKSE polls for queued responses — dequeue from local response queue.

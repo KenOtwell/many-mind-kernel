@@ -40,6 +40,13 @@ class TestParse:
     def test_a_malformed_hostile_record_is_skipped(self):
         assert parse_mmk_scene("S~2~3000;P~1~2~3~0~~1;H~;H~Bear~1~2")["hostiles"] == []
 
+    def test_an_actor_whose_name_holds_the_record_separator_costs_only_that_actor(self):
+        # `;` ends a record, so a display name with one is split in two; neither half is a valid record.
+        scene = parse_mmk_scene("S~2~3000;P~1~2~3~0~~0;N~Dar;the Brave~1~2~3~0~0~0~5~~~;"
+                                "N~Bryst~110~210~300~45~10~-5~14~DC~Iron Sword~;H~Bear~900~950~300~1203~CLP~Bryst")
+        assert [n["name"] for n in scene["npcs"]] == ["Bryst"]
+        assert [h["name"] for h in scene["hostiles"]] == ["Bear"]
+
 
 async def sink(package):
     return None

@@ -15,6 +15,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import unquote
 
 import base64
 import wave
@@ -303,7 +304,7 @@ async def stt_endpoint(request: Request) -> Response:
 async def comm_endpoint_catchall(request: Request) -> Response:
     """Catch-all for CHIM DLL paths (gamedata.php, streamv2.php, etc.).
 
-    For player input events (ginputtext, inputtext, inputtext_s) arriving
+    For player input events (ginputtext, ginputtext_s, inputtext, inputtext_s) arriving
     on stream paths, holds the connection open until Progeny responds
     rather than returning empty. This is how CHIM expects stream dialogue
     to work — the response comes back on the same HTTP connection.
@@ -500,6 +501,19 @@ async def _handle_skse_request(request: Request) -> Response:
 # SKSE request decoding
 # ---------------------------------------------------------------------------
 
+def _decode_b64_query(value: str) -> str:
+    """Decode the base64 the DLL puts in the query string.
+
+    The DLL does not percent-encode it, so a literal `+` arrives as a space after the query string is
+    decoded. Python's lenient b64decode silently DROPS spaces, which shifts every byte after the first
+    one (garbled text, sometimes with no error at all: seen 2026-12-24, scene reports with a corrupt
+    player record). Base64 has no spaces, so any space is a `+`. Missing `=` padding is restored.
+    """
+    value = value.strip("\r\n").replace(" ", "+")  # not .strip(): a trailing space is a trailing `+`
+    value += "=" * (-len(value) % 4)
+    return base64.b64decode(value).decode("utf-8", errors="replace")
+
+
 async def _decode_skse_request(request: Request) -> str:
     """
     Decode SKSE wire data from the HTTP request.
@@ -513,7 +527,7 @@ async def _decode_skse_request(request: Request) -> str:
     data_param = request.query_params.get("DATA") or request.query_params.get("data")
     if data_param:
         try:
-            decoded = base64.b64decode(data_param).decode("utf-8", errors="replace")
+            decoded = _decode_b64_query(data_param)
             logger.debug("Decoded base64 DATA from query string (%d bytes)", len(decoded))
             return decoded
         except Exception as exc:
@@ -529,7 +543,7 @@ async def _decode_skse_request(request: Request) -> str:
         if amp_pos >= 0:
             b64_part = b64_part[:amp_pos]
         try:
-            decoded = base64.b64decode(b64_part).decode("utf-8", errors="replace")
+            decoded = _decode_b64_query(unquote(b64_part))
             logger.debug("Decoded base64 from raw query string (%d bytes)", len(decoded))
             return decoded
         except Exception as exc:
