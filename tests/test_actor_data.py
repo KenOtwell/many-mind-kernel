@@ -302,3 +302,72 @@ class TestConcurrentWrites:
         assert len(lines) == len(bodies)
         assert all(json.loads(line) for line in lines)  # every line is one whole body
         assert json.loads((tmp_path / "Ken__spells.json").read_text(encoding="utf-8"))["spells"][399]["baseid"] == "FE00018F"
+
+
+class TestRepeatsAreNotNews:
+    async def test_an_identical_repeat_is_not_sent_again(self):
+        packages = []
+
+        async def collect(package):
+            packages.append(package)
+
+        acc = TickAccumulator(interval_seconds=60.0, on_package=collect)
+        assert acc.update_actor_data(parse_gamedata(json.dumps(REAL_FURNITURE))) == 1
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=1.0, raw_data="x"))
+        await acc.force_tick()
+        assert len(packages[0].actor_data) == 1
+        later = dict(REAL_FURNITURE, gamets=9999999, timestamp="2")  # same state, newer clock
+        assert acc.update_actor_data(parse_gamedata(json.dumps(later))) == 0
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=2.0, raw_data="y"))
+        await acc.force_tick()
+        assert packages[1].actor_data == []
+
+    async def test_a_real_change_is_sent(self):
+        packages = []
+
+        async def collect(package):
+            packages.append(package)
+
+        acc = TickAccumulator(interval_seconds=60.0, on_package=collect)
+        acc.update_actor_data(parse_gamedata(json.dumps(REAL_FURNITURE)))
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=1.0, raw_data="x"))
+        await acc.force_tick()
+        sitting = dict(REAL_FURNITURE, furniture="Tavern Chair")
+        assert acc.update_actor_data(parse_gamedata(json.dumps(sitting))) == 1
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=2.0, raw_data="y"))
+        await acc.force_tick()
+        assert packages[1].actor_data[0].data == "Tavern Chair"
+
+    async def test_a_repeat_does_not_cancel_something_still_waiting_for_the_tick(self):
+        packages = []
+
+        async def collect(package):
+            packages.append(package)
+
+        acc = TickAccumulator(interval_seconds=60.0, on_package=collect)
+        acc.update_actor_data(parse_gamedata(json.dumps(REAL_STATS)))
+        acc.update_actor_data(parse_gamedata(json.dumps(REAL_STATS)))  # the same body again before any tick
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=1.0, raw_data="x"))
+        await acc.force_tick()
+        assert len(packages[0].actor_data) == 1
+
+    async def test_a_reconnect_still_sends_everything_even_if_unchanged(self):
+        packages = []
+
+        async def collect(package):
+            packages.append(package)
+
+        acc = TickAccumulator(interval_seconds=60.0, on_package=collect)
+        acc.update_actor_data(parse_gamedata(json.dumps(REAL_STATS)))
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=1.0, raw_data="x"))
+        await acc.force_tick()
+        acc.mark_actor_data_dirty()
+        await acc.push(TypedEvent(event_type="infonpc", local_ts="t", game_ts=2.0, raw_data="y"))
+        await acc.force_tick()
+        assert len(packages[1].actor_data) == 1
+
+    def test_the_same_data_for_a_different_kind_or_actor_is_its_own_entry(self):
+        acc = TickAccumulator(interval_seconds=60.0, on_package=_sink)
+        a = dict(REAL_FURNITURE)
+        b = dict(REAL_FURNITURE, actor_name="Sven")
+        assert acc.update_actor_data(parse_gamedata(json.dumps(a)) + parse_gamedata(json.dumps(b))) == 2

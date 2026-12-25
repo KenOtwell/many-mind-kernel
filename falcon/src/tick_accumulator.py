@@ -253,7 +253,10 @@ class TickAccumulator:
         return True
 
     def update_actor_data(self, updates: list[dict]) -> int:
-        """Keep the latest equipment/stats/inventory/spells/furniture the plugin reported. Returns how many were kept.
+        """Keep the latest equipment/stats/inventory/spells/furniture the plugin reported. Returns how many CHANGED.
+
+        A post whose data is identical to what is kept (the plugin repeats itself: an empty `furniture` 54 times in one
+        session) is not news: it is not sent again, and does not disturb what is already waiting for the next tick.
 
         Sync and lock-free like update_scene (one event loop); _fire_tick reads and clears the dirty set in one step.
         """
@@ -271,6 +274,9 @@ class TickAccumulator:
                     oldest = next(iter(self._actor_data))
                     del self._actor_data[oldest]
                     self._actor_dirty.discard(oldest)
+            previous = self._actor_data.get(key)
+            if previous is not None and previous.data == update.data and previous.actor_type == update.actor_type:
+                continue
             self._actor_data[key] = update
             self._actor_dirty.add(key)
             kept += 1
