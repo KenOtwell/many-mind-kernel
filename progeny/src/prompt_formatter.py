@@ -173,7 +173,9 @@ RESPONSE FORMAT: Return one JSON object {{"responses": [...]}} with exactly one 
 element of agents[], in order, each identified by that element's agent_id. present_npcs \
 and group_display only describe who is in the scene; they are context, not additional \
 agents. Never write an entry for anyone who is not in agents[]. Write the JSON minified on \
-a single line: no newlines, no indentation. Scale detail to tier:
+a single line: no newlines, no indentation. Within each entry write agent_id first, then utterance (when the agent speaks), then \
+everything else: a line is spoken as soon as it is written, before the rest of the reply is finished, so write it before the dials, \
+actions and memories. Scale detail to tier:
   Tier 0: utterance + actor_value_deltas + actions + updated_harmonics + new_memories
   Tier 1: utterance + actor_value_deltas + actions
   Tier 2: actor_value_deltas + brief utterance if warranted + actions if its active_task calls for them

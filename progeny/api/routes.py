@@ -49,6 +49,7 @@ from progeny.src import prompt_formatter
 from progeny.src import llm_client
 from progeny.src.llm_client import GenerateResult, LLMError
 from progeny.src import response_expander
+from progeny.src import speech_stream
 from progeny.src.memory_compressor import slide_window
 from progeny.src import emotional_delta
 from mindcore.harmonic_buffer import HarmonicState
@@ -101,6 +102,9 @@ _own_lines = LineLedger()
 # lines off when the player speaks and reports it on its next 0.2 s poll, so the settlement can trail the tick
 # that carries the player's words. A line still unsettled after this is treated as unknown (not remembered).
 SETTLE_WAIT_SECONDS = float(os.environ.get("MMK_SETTLE_WAIT_SECONDS", "0.6"))
+# Speech first (Ken, 2026-12-25): an NPC's reply is STREAMED and its line goes to Falcon the moment its words are complete, before its dials,
+# actions and memories are written (progeny/src/speech_stream.py). 0 = the whole reply first, as before.
+STREAM_SPEECH = os.environ.get("MMK_STREAM_SPEECH", "1").strip().lower() not in ("", "0", "false", "no", "off")
 # What a line that was cut off ends with, in the speaker's history and the shared timeline.
 CUT_OFF_MARK = "\u2014"
 _scheduler = AgentScheduler()
@@ -1046,14 +1050,27 @@ async def _generate_group(
     addressee_id: Any = prompt_formatter.ADDRESSEE_UNRESOLVED,
     n_keep: int = 0,
     idle: bool = False,
+    on_speech: Callable[[str, str], None] | None = None,
 ) -> tuple[list[AgentResponse], GenerateResult | None]:
     """LLM call and expansion for one dispatch group. Touches no pipeline state, so it runs without the lock.
 
     n_keep: tokens to pin in KV cache (system + Layer 1a). On an LLM error returns empty responses + None.
     idle: an idle round: every NPC in it is cut to its first sentence (measured: the instruction alone is not obeyed).
+    on_speech: given, the reply is streamed and this is called ONCE, with (agent_id, words), the moment the one NPC's utterance is
+    complete (progeny/src/speech_stream.py). Only for a group of one NPC; the reply is still returned whole at the end.
     """
     try:
-        result = await llm_client.generate(messages, n_keep=n_keep)
+        if on_speech is not None and len(group.agent_ids) == 1:
+            watcher = speech_stream.SpeechWatcher(group.agent_ids[0])
+
+            def on_text(text: str) -> None:
+                said = watcher.feed(text)
+                if said:
+                    on_speech(watcher.agent_id, said)
+
+            result = await llm_client.generate(messages, n_keep=n_keep, on_text=on_text)
+        else:
+            result = await llm_client.generate(messages, n_keep=n_keep)
     except LLMError as exc:
         logger.error("Group %s: LLM error — %s", group.label, exc)
         # Graceful degradation: empty responses for this group
@@ -1491,6 +1508,11 @@ class _Round:
     # listening, frames sent as `unsolicited`. `speech_allowed` is the floor's state when it began.
     idle: bool = False
     speech_allowed: bool = True
+    # Where this round's frames go (None once the link failed) and how many it has sent; an NPC whose line went out EARLY (before its
+    # reply was complete) is in `early`: agent -> the words said, or None when the line was gated away. Its final frame carries no words.
+    sink: Any = None
+    sent: int = 0
+    early: dict[str, str | None] = field(default_factory=dict)
 
 
 def _abort_active_round() -> None:
@@ -1920,17 +1942,19 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
     _pipeline_lock is taken to build a prompt (after remembering what Falcon has settled since) and to apply
     the result, and is free while the model generates.
 
+    SPEECH FIRST: for a group of one NPC the reply is streamed, and the NPC's words go out in a frame of their own the moment they are
+    complete (_deliver_early_speech), well before its dials, actions and memories are written; those follow in the usual frame.
+
     The player speaking again aborts the round (_abort_active_round): the generation in flight is cancelled,
     its result (if it completed in the same instant) and every NPC not yet fired are dropped, and nothing of
-    an aborted generation is recorded. The NPCs that did not fire keep what they had not been shown. A round
-    that sent no frame still sends the one empty `final` frame, so Falcon lets go of the held input.
+    an aborted generation is recorded, except a line that had already been SAID (_settle_early). The NPCs that did not fire keep what
+    they had not been shown. A round that sent no frame still sends the one empty `final` frame, so Falcon lets go of the held input.
     """
     global _active_round
     ctx = rnd.turn_context
     all_responses: list[AgentResponse] = []
     gen_results: list[GenerateResult | None] = []
-    sent = 0
-    sink = emit
+    rnd.sink, rnd.sent = emit, 0
     last_index = len(rnd.groups) - 1
     _active_round = rnd
     try:
@@ -1944,31 +1968,47 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
                     rnd.stable_prefix, rnd.addressee_id, round_lines=list(rnd.said), idle=rnd.idle)
                 rnd.shown_upto.update(shown["upto"])
                 rnd.shown_wakes.update(shown["wakes"])
+            early_tasks: list[asyncio.Task] = []
+
+            def on_speech(agent_id: str, words: str, _group: DispatchGroup = group) -> None:
+                early_tasks.append(asyncio.create_task(_deliver_early_speech(rnd, _group, agent_id, words)))
+
+            streaming = STREAM_SPEECH and rnd.sink is not None and len(group.agents) == 1 and group.agents[0].tier < 3
             # The model call runs as its own task so an abort can cancel exactly it (and so close the
             # connection to the model server) without cancelling this coroutine.
             rnd.generating = asyncio.create_task(_generate_group(
                 group, messages, allowed, ctx, ctx.active_npc_ids, rnd.addressee_id, n_keep=rnd.n_keep,
-                idle=rnd.idle))
+                idle=rnd.idle, on_speech=on_speech if streaming else None))
             try:
                 responses, result = await rnd.generating
             except asyncio.CancelledError:
                 if not rnd.aborted:
                     raise  # this round itself was cancelled (shutdown), not aborted by the player
+                if early_tasks:
+                    await asyncio.gather(*early_tasks, return_exceptions=True)
+                await _settle_early(rnd, group)
                 break
             finally:
                 rnd.generating = None
+            if early_tasks:
+                await asyncio.gather(*early_tasks, return_exceptions=True)   # the early frame is out before the rest follows
             if rnd.aborted:
-                break  # it finished in the instant the player spoke: an aborted generation records nothing
+                await _settle_early(rnd, group)
+                break  # it finished in the instant the player spoke: an aborted generation records nothing more
 
+            spoken_early = [a for a in group.agent_ids if a in rnd.early]
+            for resp in responses:
+                if resp.agent_id in rnd.early:      # what was said, said or gated, stands (the emotional adoption reads it)
+                    resp.utterance, resp.utterance_key = rnd.early[resp.agent_id], None
             async with _pipeline_lock:
                 if rnd.idle:
-                    _gate_idle_speech(rnd, responses)
+                    _gate_idle_speech(rnd, [r for r in responses if r.agent_id not in rnd.early])
                 await _apply_group(rnd, group, responses, result)
-                if result is not None:
+                if result is not None or spoken_early:
                     rnd.fired.update(group.agent_ids)
                     for scheduled in group.agents:
                         _fire_log.mark(scheduled.agent_id)
-                        # The NPC has now been shown what its prompt held. A Tier 3 stub shows no events, so it has
+                        # The NPC has now been shown what its prompt held. A Tier 3 stub shows no events at all, so it has
                         # seen none: they wait for a fuller turn. An aborted or failed generation never gets here.
                         if scheduled.tier < 3:
                             _accumulator.ledger.mark_seen(scheduled.agent_id, rnd.shown_upto[scheduled.agent_id])
@@ -1978,24 +2018,26 @@ async def _fire_round(rnd: _Round, emit: FrameSink | None) -> TurnResponse:
             gen_results.append(result)
 
             # Deliver now, so the next NPC's generation does not delay this one. A group with nothing to
-            # deliver sends no frame: an empty frame after real ones is against Falcon's contract.
-            if sink is not None and any(_has_output(r) for r in responses):
-                sink = await _send_frame(sink, TurnResponse(
-                    tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=responses,
+            # deliver sends no frame: an empty frame after real ones is against Falcon's contract. A line already sent
+            # early is not sent again: this frame is the rest of the reply.
+            out = [r.model_copy(update={"utterance": None, "utterance_key": None}) if r.agent_id in rnd.early else r for r in responses]
+            if rnd.sink is not None and any(_has_output(r) for r in out):
+                rnd.sink = await _send_frame(rnd.sink, TurnResponse(
+                    tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=out,
                     processing_time_ms=int((time.monotonic() - rnd.start) * 1000),
                     model_used=_model_used([result]), llm_timings=_aggregate_timings([result]),
                     final=index == last_index))
-                sent += 1
+                rnd.sent += 1
                 logger.info("Tick %s: sent frame %d/%d (%s)", rnd.tick_id, index + 1, len(rnd.groups),
                             group.label)
     finally:
         if _active_round is rnd:
             _active_round = None
 
-    if emit is not None and sent == 0 and not rnd.idle:
+    if emit is not None and rnd.sent == 0 and not rnd.idle:
         # Nobody had anything to deliver (or the round was aborted first): say so once, which also lets
         # Falcon release the held input. (An idle round holds no input: it says nothing when it has nothing.)
-        await _send_frame(sink, TurnResponse(
+        await _send_frame(rnd.sink, TurnResponse(
             tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=[],
             processing_time_ms=int((time.monotonic() - rnd.start) * 1000),
             model_used=_model_used(gen_results), final=True))
@@ -2326,6 +2368,87 @@ def _prepare_idle_round() -> _Round | None:
         addressee_id=None, start=time.monotonic(), idle=True, speech_allowed=_speech_floor.can_speak)
 
 
+async def _apply_speech(rnd: _Round, resp: AgentResponse, deferred: bool, response_ts: float) -> None:
+    """What one NPC's line changes (registered, remembered, heard, answered): the speech half of _apply_group, under _pipeline_lock.
+
+    Run once per line: right after the generation, or, when the line went out EARLY (see _deliver_early_speech), at that moment.
+    """
+    ctx = rnd.turn_context
+    # Said to an NPC by name, or to nobody in particular? An idle round's line of the second kind is heard by those near.
+    addressed = _addressed_listeners(rnd, resp)
+    heard_by = _spontaneous_hearers(rnd, resp, addressed)
+    if deferred:
+        _own_lines.register(
+            rnd.turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
+            listeners=tuple(ctx.active_npc_ids), heard_by=tuple(heard_by),
+            felt=_felt_vector(_harmonic_state, resp.agent_id))
+    else:
+        _accumulator.record_agent_output(
+            resp.agent_id, resp.utterance, harmonic_state=_harmonic_state)
+        key = await _write_utterance_memory(resp.agent_id, resp.utterance, response_ts)
+        if key:
+            resp.utterance_key = key
+        await _remember_heard_line(resp.agent_id, resp.utterance, heard_by, response_ts)
+    # The NPCs fired after this one hear it now (Ken, 2026-12-19: a conversation, not serial monologues), whether or
+    # not Falcon has settled it: a deferred line is not in the shared timeline yet, and a crisis hides the timeline.
+    rnd.said.append({"role": resp.agent_id, "content": resp.utterance})
+    _note_npc_speech()
+    _recent_spoken[_line_key(resp.agent_id, resp.utterance)] = time.monotonic()
+    _prune_recent(_recent_spoken)
+    _wake_named_listeners(rnd, resp, addressed)
+    _wake_hearers(rnd, resp, heard_by)
+
+
+async def _deliver_early_speech(rnd: _Round, group: DispatchGroup, agent_id: str, text: str) -> None:
+    """An NPC's words are complete while the rest of its reply is still being written: say them now (Ken, 2026-12-25).
+
+    The same steps the line would take after the whole reply (the one-sentence cut, the idle gate, _apply_speech), then ONE frame
+    with only the words and `final=False`; the reply's remainder (actions, dials, harmonics, memories) follows as an ordinary frame
+    with no words in it, and the round's bookkeeping runs as before. A line the gate drops is dropped for good (recorded in
+    `rnd.early` as None). Nothing here may fail the reply: whatever goes wrong, the reply is handled whole.
+    """
+    try:
+        async with _pipeline_lock:
+            if rnd.aborted or agent_id in rnd.early or rnd.sink is None:
+                return
+            words = text.strip()
+            limited = (frozenset(group.agent_ids) if rnd.idle else
+                       _one_sentence_ids(group, rnd.turn_context, rnd.addressee_id, rnd.turn_context.active_npc_ids))
+            if agent_id in limited:
+                words = response_expander.first_sentence(words)
+            resp = AgentResponse(agent_id=agent_id, utterance=words or None)
+            if rnd.idle:
+                _gate_idle_speech(rnd, [resp])
+            rnd.early[agent_id] = resp.utterance
+            if not resp.utterance:
+                return
+            deferred = _speech_floor.link_up and _speech_floor.known
+            await _apply_speech(rnd, resp, deferred, _game_clock.now())
+            if not deferred:
+                await _propagate_disclosures([resp], rnd.turn_context.active_npc_ids)
+            rnd.sink = await _send_frame(rnd.sink, TurnResponse(
+                tick_id=rnd.tick_id, turn_id=rnd.turn_id, responses=[resp],
+                processing_time_ms=int((time.monotonic() - rnd.start) * 1000), model_used="llama.cpp", final=False))
+            rnd.sent += 1
+            logger.info("Tick %s: speech of %s sent early, before the rest of its reply (%s)", rnd.tick_id, agent_id, group.label)
+    except Exception:
+        logger.exception("Early speech of %s failed (ignored: the reply is handled whole)", agent_id)
+
+
+async def _settle_early(rnd: _Round, group: DispatchGroup) -> None:
+    """A round aborted after an NPC's line had gone out: that line WAS said, so the NPC has fired, was shown its prompt and has answered
+    its wakes, exactly as if the reply had finished (what the aborted tail would have set is lost, as an aborted reply always is)."""
+    async with _pipeline_lock:
+        for scheduled in group.agents:
+            if rnd.early.get(scheduled.agent_id) is None:
+                continue
+            rnd.fired.add(scheduled.agent_id)
+            _fire_log.mark(scheduled.agent_id)
+            if scheduled.tier < 3:
+                _accumulator.ledger.mark_seen(scheduled.agent_id, rnd.shown_upto[scheduled.agent_id])
+                _wake_board.clear(scheduled.agent_id, rnd.shown_wakes.get(scheduled.agent_id, []))
+
+
 async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentResponse],
                        gen_result: GenerateResult | None) -> None:
     """What one NPC's (or one batch's) result changes. Runs under _pipeline_lock, right after the generation."""
@@ -2355,30 +2478,8 @@ async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentR
     # One game-clock reading stamps every response written for this group.
     response_ts = _game_clock.now()
     for resp in responses:
-        if resp.utterance:
-            # Said to an NPC by name, or to nobody in particular? An idle round's line of the second kind is heard by those near.
-            addressed = _addressed_listeners(rnd, resp)
-            heard_by = _spontaneous_hearers(rnd, resp, addressed)
-            if deferred:
-                _own_lines.register(
-                    rnd.turn_id, resp.agent_id, resp.utterance, game_ts=response_ts,
-                    listeners=tuple(ctx.active_npc_ids), heard_by=tuple(heard_by),
-                    felt=_felt_vector(_harmonic_state, resp.agent_id))
-            else:
-                _accumulator.record_agent_output(
-                    resp.agent_id, resp.utterance, harmonic_state=_harmonic_state)
-                key = await _write_utterance_memory(resp.agent_id, resp.utterance, response_ts)
-                if key:
-                    resp.utterance_key = key
-                await _remember_heard_line(resp.agent_id, resp.utterance, heard_by, response_ts)
-            # The NPCs fired after this one hear it now (Ken, 2026-12-19: a conversation, not serial monologues), whether or
-            # not Falcon has settled it: a deferred line is not in the shared timeline yet, and a crisis hides the timeline.
-            rnd.said.append({"role": resp.agent_id, "content": resp.utterance})
-            _note_npc_speech()
-            _recent_spoken[_line_key(resp.agent_id, resp.utterance)] = time.monotonic()
-            _prune_recent(_recent_spoken)
-            _wake_named_listeners(rnd, resp, addressed)
-            _wake_hearers(rnd, resp, heard_by)
+        if resp.utterance and resp.agent_id not in rnd.early:    # a line that went out early was applied then
+            await _apply_speech(rnd, resp, deferred, response_ts)
 
         _scheduler.record_action(resp.agent_id)
         # Extract SetCurrentTask (from acts, or legacy actions) -> persist as active_task
@@ -2398,7 +2499,7 @@ async def _apply_group(rnd: _Round, group: DispatchGroup, responses: list[AgentR
     # symbolic identity fact), closing the acquaintance loop for both parties.
     # (A deferred line does this when it is committed, as far as it was spoken.)
     if not deferred:
-        await _propagate_disclosures(responses, ctx.active_npc_ids)
+        await _propagate_disclosures([r for r in responses if r.agent_id not in rnd.early], ctx.active_npc_ids)
 
     # Emotional adoption: agent's own words shift its state (bidirectional pipeline)
     outbound_deltas = emotional_delta.process_outbound(responses, _harmonic_state)

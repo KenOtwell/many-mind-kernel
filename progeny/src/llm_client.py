@@ -10,9 +10,11 @@ context. No server-side conversation history. No session state.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable, Optional
 
 import httpx
 
@@ -91,6 +93,7 @@ class GenerateResult:
 async def generate(
     messages: list[dict[str, str]],
     n_keep: int = 0,
+    on_text: Optional[Callable[[str], Awaitable[None] | None]] = None,
 ) -> GenerateResult:
     """
     Send a chat completion request to the LLM server.
@@ -100,6 +103,10 @@ async def generate(
         n_keep:   Tokens to pin in KV cache (system + stable Layer 1a prefix).
                   Guaranteed not to be evicted under slot pressure.
                   0 = default (opportunistic prefix reuse only).
+        on_text:  Given, the reply is STREAMED and this is called with the text so far each time it grows
+                  (progeny/src/speech_stream.py reads an NPC's line out of it before the rest is written). The result is the
+                  same as without it. A failed stream is retried only if no text had arrived yet: a line already acted on is
+                  never generated twice.
 
     Returns:
         GenerateResult with response text and timing metadata.
@@ -112,7 +119,7 @@ async def generate(
         "messages": messages,
         "temperature": profile.temperature,
         "top_p": profile.top_p,
-        "stream": False,
+        "stream": on_text is not None,
         "logprobs": True,
         "top_logprobs": 3,
     }
@@ -140,12 +147,18 @@ async def generate(
     last_error: Exception | None = None
     attempts = 1 + _config.retry_attempts
 
+    received = {"text": False}
     for attempt in range(attempts):
+        if received["text"]:
+            break                     # a stream that broke after text arrived is not retried: the text has been acted on
         try:
             async with httpx.AsyncClient(timeout=_config.timeout_seconds) as client:
-                response = await client.post(_config.chat_url, json=payload)
-                response.raise_for_status()
-                data = response.json()
+                if on_text is None:
+                    response = await client.post(_config.chat_url, json=payload)
+                    response.raise_for_status()
+                    data = response.json()
+                else:
+                    data = await _read_stream(client, payload, on_text, received)
 
                 # Extract content from OpenAI-compatible response
                 choices = data.get("choices", [])
@@ -191,6 +204,55 @@ async def generate(
             last_error = LLMError(f"Unexpected: {exc}")
 
     raise last_error or LLMError("All attempts failed")
+
+
+async def _read_stream(client: httpx.AsyncClient, payload: dict, on_text: Callable, received: dict) -> dict:
+    """POST with stream=true and read the server-sent events; returns the same dict a non-streamed reply would be.
+
+    Each event is `data: {json}` with `choices[0].delta.content` (a few tokens) and `choices[0].logprobs.content`; the last ones carry
+    `finish_reason` and llama.cpp's `timings`; `data: [DONE]` ends it. Cancelling the task closes the connection, and the server stops.
+    """
+    text: list[str] = []
+    entries: list = []
+    finish_reason, timings, usage = "", {}, {}
+    async with client.stream("POST", _config.chat_url, json=payload) as response:
+        response.raise_for_status()
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            body = line[5:].strip()
+            if body == "[DONE]":
+                break
+            try:
+                chunk = json.loads(body)
+            except ValueError:
+                continue
+            if isinstance(chunk.get("timings"), dict):
+                timings = chunk["timings"]
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            choices = chunk.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                continue
+            choice = choices[0]
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
+            lp = choice.get("logprobs")
+            if isinstance(lp, dict) and isinstance(lp.get("content"), list):
+                entries.extend(lp["content"])
+            delta = (choice.get("delta") or {}).get("content")
+            if delta:
+                text.append(delta)
+                received["text"] = True
+                try:
+                    outcome = on_text("".join(text))
+                    if hasattr(outcome, "__await__"):
+                        await outcome
+                except Exception:                      # a bad listener must never cost the reply
+                    logger.exception("on_text listener failed (ignored)")
+    return {"choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason,
+                         "logprobs": {"content": entries} if entries else None}],
+            "timings": timings, "usage": usage}
 
 
 def _build_result(content: str, data: dict) -> GenerateResult:
