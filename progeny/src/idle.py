@@ -72,6 +72,11 @@ ANSWER_PAUSE_SECONDS = _env_float("MMK_IDLE_ANSWER_PAUSE_SECONDS", 2.0)
 CHAIN_MAX = _env_int("MMK_IDLE_CHAIN_MAX", 0)
 # Two NPCs this close (game units, from the scene poll) can hear each other. About 8.6 m; an estimate.
 EARSHOT_UNITS = _env_float("MMK_IDLE_EARSHOT_UNITS", 600.0)
+# An NPC speaks aloud unprompted, or as a bystander to the player's line, only when the scene poll puts it within this many game units
+# of the player; farther away its words are dropped (it may still act) and it is not picked for a player's round or the heartbeat.
+# Ken, 2026-12-25: NPCs the player could not see were talking (on 12-25, 19 of 22 unprompted lines came from beyond 3 m, median 19 m).
+# 210 units is about 3 m at 1.43 cm per unit (unverified). 0 = no limit. Without a scene poll nothing changes.
+SPEAK_RANGE_UNITS = _env_float("MMK_SPEAK_RANGE_UNITS", 210.0)
 # A spontaneous line (said to no NPC by name) is HEARD by the NPCs near its speaker: each is woken with the line, remembers it and
 # has it in its dialogue history (Ken, 2026-12-19). Off: only the speaker keeps it, as before.
 OVERHEAR = _env_bool("MMK_IDLE_OVERHEAR", True)

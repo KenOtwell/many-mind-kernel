@@ -13,6 +13,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _speak_range_off(monkeypatch):
+    """The player-range limit on speech (progeny/src/idle.py SPEAK_RANGE_UNITS) is off unless a test turns it on."""
+    from progeny.src import idle
+    monkeypatch.setattr(idle, "SPEAK_RANGE_UNITS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _reset_round_policy_state():
     """Nobody has fired and no round is in flight, at the start of every test (and after it)."""
     def reset() -> None:

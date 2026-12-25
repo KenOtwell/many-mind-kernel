@@ -13,7 +13,7 @@ import pytest
 from progeny.api import routes
 from progeny.src import agent_scheduler, identity_kernel, round_policy, wakes
 from progeny.src.identity_kernel import IdentityKernel
-from progeny.src.wakes import SceneView, WakeBoard, WakeDetector, speech_wakes
+from progeny.src.wakes import HostileFact, SceneView, WakeBoard, WakeDetector, place_name, speech_wakes
 from shared.schemas import TickPackage, TypedEvent
 from tests.fixtures.factories import make_inputtext_event
 from tests.test_round_abort import Watched, _patched, _scene, _turn
@@ -22,12 +22,13 @@ from tests.test_round_delivery import Frames, _state  # noqa: F401  (_state is a
 REG = frozenset({"Lydia", "Belethor", "Ysolda"})
 
 
-def V(listed=(), far=(), hostile=None, hostile_near=(), combat=(), registered=REG, location="Whiterun", version=1):
-    """A scene view: `listed` names are near, `far` names are listed but far away."""
+def V(listed=(), far=(), hostile=None, hostile_near=(), combat=(), registered=REG, location="Whiterun", version=1, facts=None):
+    """A scene view: `listed` names are near, `far` names are listed but far away; `facts` is the scene poll's hostile_facts."""
     return SceneView(location=location, list_version=version,
                      listed={**{n: False for n in listed}, **{n: True for n in far}},
                      hostile=dict(hostile or {}), hostile_near=frozenset(hostile_near),
-                     in_combat=frozenset(combat), registered=frozenset(registered))
+                     in_combat=frozenset(combat), registered=frozenset(registered),
+                     hostile_facts={f.name.casefold(): f for f in (facts or [])})
 
 
 def kinds(postings) -> list[tuple[str, str, str]]:
@@ -127,7 +128,7 @@ class TestDangerousBeings:
         clock[0] += wakes.HOSTILE_HOLD_SECONDS
         out = d.observe(V(listed=["Lydia"], version=3))
         assert len(out) == 1 and out[0].kind == "hostile_gone" and out[0].agent_id == ""
-        assert out[0].resolves == ("hostile_seen", "hostile_near")
+        assert out[0].resolves == ("hostile_seen", "hostile_near", "hostile_closing", "hostile_attacking")
         assert d.observe(V(listed=["Lydia"], version=4)) == []      # said once
 
     def test_a_harmless_animal_is_not_a_danger(self):
@@ -202,9 +203,11 @@ class TestNpcsComingAndGoing:
         assert kinds(out) == [("Belethor", "self_arrived", "Belethor")]
 
     def test_leaving_earshot_is_leaving_whether_it_goes_far_or_unlisted(self):
-        d, _ = detector()
+        d, clock = detector()
         d.observe(V(listed=["Lydia", "Belethor", "Ysolda"]))
-        out = d.observe(V(listed=["Lydia"], far=["Belethor"], version=2))  # Belethor far, Ysolda unlisted
+        assert d.observe(V(listed=["Lydia"], far=["Belethor"], version=2)) == []   # held: it may be back by the next list
+        clock[0] += wakes.PRESENCE_HOLD_SECONDS
+        out = d.observe(V(listed=["Lydia"], far=["Belethor"], version=3))  # Belethor far, Ysolda unlisted
         assert sorted(kinds(out)) == [("Belethor", "self_left", "Belethor"), ("Lydia", "left", "Belethor"),
                                       ("Lydia", "left", "Ysolda"), ("Ysolda", "self_left", "Ysolda")]
 
@@ -223,6 +226,188 @@ class TestNpcsComingAndGoing:
         d.observe(V(listed=["Lydia", "Belethor"]))
         out = d.observe(V(listed=["Lydia"], registered={"Lydia", "Ysolda"}, version=2))  # Belethor died: not registered
         assert out == []
+
+
+class TestPeopleThatFlicker:
+    """2026-12-24, Riverwood: "Sigrid has come near. Sigrid has gone out of earshot." over and over, wake lists of eight."""
+
+    def test_dropping_off_the_list_and_coming_back_is_not_a_departure_or_an_arrival(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"]))
+        woken = []
+        for version in range(2, 10):
+            clock[0] += 6
+            woken += d.observe(V(listed=["Lydia"] + (["Belethor"] if version % 2 else []), version=version))
+        assert woken == []
+
+    def test_going_far_and_coming_near_again_is_the_same(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"]))
+        clock[0] += 6
+        d.observe(V(listed=["Lydia"], far=["Belethor"], version=2))
+        clock[0] += 6
+        assert d.observe(V(listed=["Lydia", "Belethor"], version=3)) == []
+
+    def test_gone_for_the_hold_is_a_departure_once(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"]))
+        d.observe(V(listed=["Lydia"], version=2))
+        clock[0] += wakes.PRESENCE_HOLD_SECONDS
+        out = d.observe(V(listed=["Lydia"], version=3))
+        assert sorted(kinds(out)) == [("Belethor", "self_left", "Belethor"), ("Lydia", "left", "Belethor")]
+        assert d.observe(V(listed=["Lydia"], version=4)) == []
+
+    def test_back_after_the_hold_is_an_arrival(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"]))
+        d.observe(V(listed=["Lydia"], version=2))
+        clock[0] += wakes.PRESENCE_HOLD_SECONDS
+        d.observe(V(listed=["Lydia"], version=3))
+        clock[0] += 6
+        out = d.observe(V(listed=["Lydia", "Belethor"], version=4))
+        assert ("Belethor", "self_arrived", "Belethor") in kinds(out)
+
+    def test_a_new_arrival_is_not_delayed(self):
+        d, _ = detector()
+        d.observe(V(listed=["Lydia"]))
+        assert ("Belethor", "self_arrived", "Belethor") in kinds(d.observe(V(listed=["Lydia", "Belethor"], version=2)))
+
+    def test_a_cell_change_is_not_held_and_does_not_fire_a_departure_a_minute_later(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"], location="Bannered Mare"))
+        d.observe(V(listed=["Lydia", "Belethor"], location="Whiterun"))
+        d.observe(V(listed=["Lydia", "Ysolda"], location="Whiterun", version=2))      # the move resolves: Belethor is not here
+        clock[0] += wakes.SETTLE_SECONDS + 1
+        d.observe(V(listed=["Lydia", "Ysolda"], location="Whiterun", version=3))
+        clock[0] += wakes.PRESENCE_HOLD_SECONDS + 1
+        assert d.observe(V(listed=["Lydia", "Ysolda"], location="Whiterun", version=4)) == []
+
+    def test_a_reset_forgets_who_was_held(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"]))
+        d.reset()
+        d.observe(V(listed=["Lydia"], version=2))
+        clock[0] += wakes.PRESENCE_HOLD_SECONDS
+        assert d.observe(V(listed=["Lydia"], version=3)) == []
+
+
+class TestThePlaceTheNpcsAreTold:
+    RIVERWOOD = "(Context new location: Riverwood outdoors ,Hold: Whiterun, current date Sundas, 12:01 PM, 17th of Summer, 4E 201, current weather: pleasant,)"
+
+    def test_the_games_sentence_is_a_place(self):
+        assert place_name(self.RIVERWOOD) == "Riverwood (Whiterun Hold)"
+        assert place_name("(Context new location:  outdoors ,Hold: Falkreath, current date Sundas, 1:11 PM, 17th of Summer, 4E 201,)") == "outdoors in Falkreath Hold"
+        assert place_name("(Context new location: Skyrim, outdoors, current date Sundas, 10:05 AM, 17th of Summer, 4E 201,)") == "outdoors in Skyrim"
+
+    def test_a_plain_name_is_left_alone(self):
+        assert place_name("The Bannered Mare") == "The Bannered Mare" and place_name("") == ""
+
+    def test_the_move_wakes_name_the_place_not_the_sentence(self):
+        d, _ = detector()
+        d.observe(V(listed=["Lydia", "Belethor"], location="The Bannered Mare"))
+        d.observe(V(listed=["Lydia", "Belethor"], location=self.RIVERWOOD))
+        out = d.observe(V(listed=["Lydia"], location=self.RIVERWOOD, version=2))
+        assert ("Lydia", "player_entered", "Riverwood (Whiterun Hold)") in kinds(out)
+        assert [p.text for p in out if p.kind == "player_entered"] == ["The player has come into Riverwood (Whiterun Hold)."]
+        assert [p.text for p in out if p.kind == "player_left"] == ["The player has left The Bannered Mare."]
+
+
+def fact(name="Wolf", distance=900.0, **kw) -> HostileFact:
+    return HostileFact(name=name, distance=distance, **kw)
+
+
+class TestHostilesFromTheScenePoll:
+    """Scene poller v2 (2026-12-24): a creature's combat flag and target, and how fast it is coming."""
+
+    def _seen(self, *facts_):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia", "Belethor"], facts=()))
+        return d, clock
+
+    def test_a_creature_attacking_an_npc_wakes_those_in_earshot_and_the_target_is_told_you(self):
+        d, _ = self._seen()
+        out = d.observe(V(listed=["Lydia", "Belethor", "Wolf"], hostile={"Wolf": 1}, hostile_near=["Wolf"], version=2,
+                          facts=[fact(in_combat=True, target="Lydia")]))
+        attacking = {p.agent_id: p.text for p in out if p.kind == "hostile_attacking"}
+        assert attacking == {"Belethor": "The hostile Wolf is attacking Lydia.", "Lydia": "The hostile Wolf is attacking you."}
+
+    def test_a_creature_attacking_the_player_is_told_as_the_player(self):
+        d, _ = self._seen()
+        out = d.observe(V(listed=["Lydia", "Belethor"], version=2, facts=[fact(in_combat=True, targets_player=True, target="Ken")]))
+        assert {p.text for p in out if p.kind == "hostile_attacking"} == {"The hostile Wolf is attacking the player."}
+
+    def test_a_creature_fighting_a_deer_is_not_the_npcs_business(self):
+        d, _ = self._seen()
+        assert d.observe(V(listed=["Lydia"], version=2, facts=[fact(in_combat=True, target="Deer")])) == []
+
+    def test_a_flickering_flag_is_one_fight_and_a_new_target_is_news(self):
+        d, clock = self._seen()
+        a = d.observe(V(listed=["Lydia", "Belethor"], version=2, facts=[fact(in_combat=True, target="Lydia")]))
+        clock[0] += 6
+        d.observe(V(listed=["Lydia", "Belethor"], version=3, facts=[fact(in_combat=False)]))
+        clock[0] += 6
+        again = d.observe(V(listed=["Lydia", "Belethor"], version=4, facts=[fact(in_combat=True, target="Lydia")]))
+        clock[0] += 6
+        other = d.observe(V(listed=["Lydia", "Belethor"], version=5, facts=[fact(in_combat=True, target="Belethor")]))
+        assert [p.kind for p in a] == ["hostile_attacking"] * 2 and again == []
+        assert {p.text for p in other} == {"The hostile Wolf is attacking Belethor.", "The hostile Wolf is attacking you."}
+
+    def test_after_the_hold_a_second_fight_is_news_again(self):
+        d, clock = self._seen()
+        d.observe(V(listed=["Lydia"], version=2, facts=[fact(in_combat=True, target="Lydia")]))
+        d.observe(V(listed=["Lydia"], version=3, facts=[]))
+        clock[0] += wakes.HOSTILE_ATTACK_HOLD_SECONDS
+        d.observe(V(listed=["Lydia"], version=4, facts=[]))
+        assert [p.kind for p in d.observe(V(listed=["Lydia"], version=5, facts=[fact(in_combat=True, target="Lydia")]))] == ["hostile_attacking"]
+
+    def test_a_fight_already_on_when_the_session_starts_is_a_baseline(self):
+        d, clock = detector()
+        d.observe(V(listed=["Lydia"], facts=[fact(in_combat=True, target="Lydia")]))
+        assert d.observe(V(listed=["Lydia"], version=2, facts=[fact(in_combat=True, target="Lydia")])) == []
+
+    def test_names_match_without_case(self):
+        d, _ = self._seen()
+        out = d.observe(V(listed=["Lydia"], version=2, facts=[fact(name="wolf", in_combat=True, target="lydia")]))
+        assert [p.text for p in out] == ["The hostile wolf is attacking you."]
+
+    def test_one_coming_fast_is_news_once_and_then_not_until_the_repeat_gap(self):
+        d, clock = self._seen()
+        fast = fact(closing=wakes.CLOSING_UNITS_PER_SECOND + 50, distance=1400.0)
+        first = d.observe(V(listed=["Lydia", "Belethor"], version=2, facts=[fast]))
+        again = d.observe(V(listed=["Lydia", "Belethor"], version=3, facts=[fast]))
+        assert [p.kind for p in first] == ["hostile_closing"] * 2 and again == []
+        assert first[0].text == "The hostile Wolf is coming at the player fast, roughly 20 m away."
+        d.observe(V(listed=["Lydia", "Belethor"], version=4, facts=[fact()]))                    # no longer
+        clock[0] += 10
+        assert d.observe(V(listed=["Lydia", "Belethor"], version=5, facts=[fast])) == []          # inside the repeat gap
+        d.observe(V(listed=["Lydia", "Belethor"], version=6, facts=[fact()]))
+        clock[0] += wakes.CLOSING_REPEAT_SECONDS
+        assert [p.kind for p in d.observe(V(listed=["Lydia", "Belethor"], version=7, facts=[fast]))] == ["hostile_closing"] * 2
+
+    def test_slow_or_unknown_or_already_fighting_or_too_far_is_not_closing(self):
+        d, _ = self._seen()
+        for n, f in enumerate([fact(closing=wakes.CLOSING_UNITS_PER_SECOND - 1), fact(closing=None),
+                               fact(closing=500.0, in_combat=True, target="Deer"), fact(closing=500.0, distance=99999.0)], start=2):
+            assert d.observe(V(listed=["Lydia"], version=n, facts=[f])) == []
+
+    def test_the_first_sight_says_how_far_and_that_it_is_not_fighting_when_the_poll_knows(self):
+        d, _ = self._seen()
+        out = d.observe(V(listed=["Lydia", "Bear"], hostile={"Bear": 1}, hostile_near=["Bear"], version=2,
+                          facts=[fact(name="Bear", distance=2100.0)]))
+        assert [p.text for p in out if p.kind == "hostile_seen"] == ["A hostile Bear is in range, roughly 30 m away, and is not fighting."]
+
+    def test_without_the_poll_the_old_words_stand(self):
+        d, _ = self._seen()
+        out = d.observe(V(listed=["Lydia", "Bear"], hostile={"Bear": 1}, hostile_near=["Bear"], version=2))
+        assert out[0].text == "A hostile Bear is in range, not known to be attacking."
+
+    def test_a_hostile_that_is_gone_resolves_the_attack_and_the_approach_too(self):
+        board = WakeBoard()
+        board.post("Lydia", "hostile_attacking", "Wolf", "The hostile Wolf is attacking you.")
+        board.post("Belethor", "hostile_closing", "Wolf", "The hostile Wolf is coming at the player fast.")
+        holders = board.resolve_all("hostile_gone", "Wolf", "The hostile Wolf is gone.",
+                                    ("hostile_seen", "hostile_near", "hostile_closing", "hostile_attacking"))
+        assert sorted(holders) == ["Belethor", "Lydia"]
 
 
 class TestThePlayerChangesCell:

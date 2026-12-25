@@ -23,6 +23,10 @@ The wakes (Ken's list):
                                   the same bear, not a new one (2026-12-22: 27 `hostile_seen` against 5 `hostile_gone`).
                                   The words say only what the game does: listed, in range, hostile. Never "close by" (that read as
                                   "attacking") and never "closing in" (nothing here measures movement).
+  hostile_attacking               (scene poll) a hostile creature is in combat and its target is the player or an NPC: "The hostile Wolf is
+                                  attacking Bryst." Once per target, held HOSTILE_ATTACK_HOLD_SECONDS so `in_combat` flickering is one fight.
+  hostile_closing                 (scene poll) a hostile not yet in combat is coming at the player faster than a walking pace over the last
+                                  few seconds (progeny/src/hostile_track.py): the only wake that is about MOVEMENT, and measured.
   hostile_gone                    a RESOLUTION, not a wake: posted only to NPCs that still hold a pending reason about it,
                                   so they see the bear attacked and then that it is gone. Posted once the name has been unlisted
                                   for HOSTILE_HOLD_SECONDS.
@@ -31,7 +35,10 @@ The wakes (Ken's list):
   self_arrived / self_left        an NPC itself came into, or went out of, the player's range (a quest, or following):
                                   the game has no event for an NPC's own cell change, so this is its appearance in or
                                   disappearance from the `infonpc` list, outside the settling after a player move.
-  arrived / left                  a NAMED NPC came into or went out of earshot: woken are the OTHER NPCs in earshot.
+  arrived / left                  a NAMED NPC came into or went out of earshot: woken are the OTHER NPCs in earshot. People flicker in and out of
+                                  the list as creatures do (2026-12-24: "Sigrid has come near. Sigrid has gone out of earshot." again and again
+                                  in Riverwood), so an NPC that drops off is held PRESENCE_HOLD_SECONDS before it counts as gone, and its return
+                                  inside that time is nothing. Arrivals are immediate.
   spoken_to                       an NPC's line was directed at this NPC.
   player_spoke                    (silent) the player spoke within earshot.
 
@@ -47,6 +54,8 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Optional
+
+from progeny.src.hostile_track import CLOSING_MAX_DISTANCE, CLOSING_UNITS_PER_SECOND, approx_metres, key_of
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +77,58 @@ MOVE_RESOLVE_SECONDS = _env_float("MMK_WAKE_MOVE_RESOLVE_SECONDS", 20.0)
 SETTLE_SECONDS = _env_float("MMK_WAKE_SETTLE_SECONDS", 12.0)
 # A hostile name that drops off the list is held this long before it counts as gone, and before its return counts as new.
 HOSTILE_HOLD_SECONDS = _env_float("MMK_WAKE_HOSTILE_HOLD_SECONDS", 60.0)
+# An NPC that drops off the near list is held this long before it counts as gone (a return inside it is no arrival).
+PRESENCE_HOLD_SECONDS = _env_float("MMK_WAKE_PRESENCE_HOLD_SECONDS", 60.0)
+# A creature's `in_combat` flickers; it is one fight until it has been out of combat this long (or changes target).
+HOSTILE_ATTACK_HOLD_SECONDS = _env_float("MMK_WAKE_ATTACK_HOLD_SECONDS", 20.0)
+# One "closing in" wake per hostile name per this many seconds.
+CLOSING_REPEAT_SECONDS = _env_float("MMK_WAKE_CLOSING_REPEAT_SECONDS", 60.0)
+_PLAYER = "\0player"   # the target of a creature that is fighting the player
 
 _UNKNOWN_PLACE = ("", "Unknown")
+
+
+_CTX = re.compile(r"^\(?\s*Context new location:\s*", re.IGNORECASE)
+
+
+def place_name(raw: str) -> str:
+    """A place for the NPCs from what the game's `location` event says.
+
+    The event is the plugin's own sentence: "(Context new location: Riverwood outdoors ,Hold: Whiterun, current date Sundas, 12:01 PM,
+    ..., current weather: pleasant,)", "... location: Skyrim, outdoors, current date ...", or " outdoors ,Hold: Falkreath". The date and
+    weather are not a place. Riverwood (Whiterun Hold) / outdoors in Skyrim / outdoors in Falkreath Hold. Anything that is not that
+    sentence (a bare name such as "The Bannered Mare") comes back as it was.
+    """
+    text = (raw or "").strip()
+    if not _CTX.match(text):
+        return text
+    body = _CTX.sub("", text)
+    body = re.split(r",\s*current date", body, maxsplit=1, flags=re.IGNORECASE)[0].strip().rstrip(")").strip(" ,")
+    hold = ""
+    m = re.search(r",?\s*Hold:\s*(.+)$", body, re.IGNORECASE)
+    if m:
+        hold, body = m.group(1).strip(" ,"), body[: m.start()]
+    outdoors = bool(re.search(r"\boutdoors\b", body, re.IGNORECASE))
+    name = re.sub(r"\b(outdoors|indoors)\b", "", body, flags=re.IGNORECASE).strip(" ,")
+    if name and hold:
+        return f"{name} ({hold} Hold)"
+    if name:
+        return f"outdoors in {name}" if name.lower() == "skyrim" else name
+    if hold:
+        return f"outdoors in {hold} Hold" if outdoors else f"{hold} Hold"
+    return "outdoors" if outdoors else (body or text)
+
+
+@dataclass(frozen=True)
+class HostileFact:
+    """What the scene poll says about one name of hostile creature (the nearest of them), from EventAccumulator.hostile_facts()."""
+    name: str                       # as `infonpc` writes it when it lists the name, else as the poller does
+    distance: float                 # game units from the player
+    in_combat: bool = False         # Actor.IsInCombat on it
+    target: str = ""                # display name of its combat target ("" none)
+    targets_player: bool = False
+    sees_player: bool = False       # the player has line of sight to it
+    closing: Optional[float] = None   # units per second toward the player over the last seconds (None: not enough to say)
 
 
 @dataclass(frozen=True)
@@ -82,6 +141,7 @@ class SceneView:
     hostile_near: frozenset[str] = frozenset()    # hostile names with at least one that is not far away
     in_combat: frozenset[str] = frozenset()
     registered: frozenset[str] = frozenset()      # the NPCs (agents) present, the dead excluded
+    hostile_facts: dict[str, HostileFact] = field(default_factory=dict)   # hostile name (case-folded) -> the scene poll's facts
 
     @property
     def near(self) -> frozenset[str]:
@@ -132,6 +192,13 @@ class WakeDetector:
         self._held: dict[str, list] = {}
         self._held_near: dict[str, float] = {}
         self._eff: tuple[dict[str, int], frozenset[str]] = ({}, frozenset())
+        # The same for NPCs: name -> when the near list last showed it. `_npc_eff` is who counted as near at the last look.
+        self._npc_seen: dict[str, float] = {}
+        self._npc_eff: frozenset[str] = frozenset()
+        # Scene-poll wakes: hostile key -> [target, when last seen fighting]; keys closing at the last look; when each last woke.
+        self._attacking: dict[str, list] = {}
+        self._closing_prev: frozenset[str] = frozenset()
+        self._closing_at: dict[str, float] = {}
 
     def reset(self) -> None:
         """A new session: the next view is a baseline again."""
@@ -141,6 +208,28 @@ class WakeDetector:
         self._held.clear()
         self._held_near.clear()
         self._eff = ({}, frozenset())
+        self._npc_seen.clear()
+        self._npc_eff = frozenset()
+        self._attacking.clear()
+        self._closing_prev = frozenset()
+        self._closing_at.clear()
+
+    def _hold_npcs(self, view: SceneView, now: float, moving: bool) -> frozenset[str]:
+        """Who counts as near: the near list, plus any NPC it showed within PRESENCE_HOLD_SECONDS (so a flicker is not a departure).
+
+        While the player is moving between cells the list changes wholesale and is read as the move's consequence, so nothing is
+        held then: it is the list as it is, as before.
+        """
+        near = view.near
+        if moving:
+            self._npc_seen = {n: now for n in near}
+            return near
+        for name in near:
+            self._npc_seen[name] = now
+        for name in list(self._npc_seen):
+            if name not in near and now - self._npc_seen[name] >= PRESENCE_HOLD_SECONDS:
+                del self._npc_seen[name]
+        return frozenset(self._npc_seen)
 
     def _hold(self, view: SceneView, now: float) -> tuple[dict[str, int], frozenset[str], list[str]]:
         """(hostile counts, hostile names that are near, names that have really gone) with the flicker taken out.
@@ -170,6 +259,8 @@ class WakeDetector:
         hostile, hostile_near, gone = self._hold(view, now)
         (prev_hostile, prev_near), self._eff = self._eff, (hostile, hostile_near)
         if prev is None:
+            self._npc_eff = self._hold_npcs(view, now, moving=True)
+            self._scene_wakes(view, now)     # a baseline: what is already going on wakes nobody
             return []
         out: list[Posting] = []
         first_list = prev.list_version == 0 and view.list_version > 0  # this list shows what was already there
@@ -192,14 +283,17 @@ class WakeDetector:
                 if resolved:
                     here = view.near & view.registered
                     for npc in sorted(here):
-                        out.append(Posting(npc, "player_entered", mv.destination,
-                                           f"The player has come into {mv.destination}."))
+                        out.append(Posting(npc, "player_entered", place_name(mv.destination),
+                                           f"The player has come into {place_name(mv.destination)}."))
                     for npc in sorted((mv.near_before & view.registered) - here):
-                        out.append(Posting(npc, "player_left", mv.origin, f"The player has left {mv.origin}."))
+                        out.append(Posting(npc, "player_left", place_name(mv.origin), f"The player has left {place_name(mv.origin)}."))
         moving = self._move is not None or move_resolved or now < self._settled_until
+        was_npcs, self._npc_eff = self._npc_eff, self._hold_npcs(view, now, moving)
+        scene_out = self._scene_wakes(view, now)
 
         if first_list:
             return out  # a baseline for everything the list says
+        out.extend(scene_out)
 
         # -- combat starts or stops ---------------------------------------------------------------------------------
         if not prev.in_combat and view.in_combat:
@@ -216,8 +310,12 @@ class WakeDetector:
             before = prev_hostile.get(name, 0)
             close = name in hostile_near
             if before == 0:
-                text = (f"A hostile {name} is in range, not known to be attacking." if close
-                        else f"A hostile {name} is far away.")
+                fact = view.hostile_facts.get(key_of(name))
+                if close and fact is not None and not fact.in_combat:   # the scene poll says it is not fighting: say so, and how far
+                    text = f"A hostile {name} is in range, roughly {approx_metres(fact.distance)} m away, and is not fighting."
+                else:
+                    text = (f"A hostile {name} is in range, not known to be attacking." if close
+                            else f"A hostile {name} is far away.")
                 out.extend(Posting(npc, "hostile_seen", name, text) for npc in sorted(earshot))
             elif count > before and view.in_combat:   # more of them matters once there is a fight; before that it is the list changing
                 out.extend(Posting(npc, "hostile_seen", name, f"There are now {count} hostile {name}s in range.")
@@ -227,12 +325,12 @@ class WakeDetector:
                            for npc in sorted(earshot))
         for name in gone:
             out.append(Posting("", "hostile_gone", name, f"The hostile {name} is gone.",
-                               resolves=("hostile_seen", "hostile_near")))
+                               resolves=("hostile_seen", "hostile_near", "hostile_closing", "hostile_attacking")))
 
         # -- NPCs come and go (not while the player's own move is still working through the list) ----------------------
         if not moving:
             # Both sides use who is registered NOW: an NPC that registers while already listed did not arrive.
-            now_near, was_near = view.near & view.registered, prev.near & view.registered
+            now_near, was_near = self._npc_eff & view.registered, was_npcs & view.registered
             for npc in sorted(now_near - was_near):
                 out.append(Posting(npc, "self_arrived", npc, "You have come within the player's range."))
                 if self._is_named(npc):
@@ -243,6 +341,55 @@ class WakeDetector:
                 if self._is_named(npc):
                     out.extend(Posting(other, "left", npc, f"{npc} has gone out of earshot.")
                                for other in sorted(now_near - {npc}))
+        return out
+
+
+    def _scene_wakes(self, view: SceneView, now: float) -> list[Posting]:
+        """The wakes the scene poll's hostiles give: a creature attacking the player or an NPC, and one coming at the player fast.
+
+        Always updates its state (the first view is a baseline: the caller drops what it returns), so a fight already going on when the
+        session starts is not news later. Names are matched without case (the poller says `wolf`, `infonpc` says `Wolf`).
+        """
+        facts = view.hostile_facts
+        agents = {key_of(n): n for n in view.registered}
+        earshot = sorted(view.near & view.registered)
+        out: list[Posting] = []
+
+        # -- attacking: in combat, and the target is the player or one of the NPCs -------------------------------------------
+        fighting: set[str] = set()
+        for key, fact in facts.items():
+            if not fact.in_combat:
+                continue
+            if fact.targets_player:
+                target = _PLAYER
+            elif fact.target and key_of(fact.target) in agents:
+                target = agents[key_of(fact.target)]
+            else:
+                continue                        # fighting a deer, or something we cannot name: not the NPCs' business
+            fighting.add(key)
+            held = self._attacking.get(key)
+            if held is None or held[0] != target:
+                recipients = set(earshot) | ({target} if target != _PLAYER else set())
+                for npc in sorted(recipients):
+                    who = "the player" if target == _PLAYER else ("you" if npc == target else target)
+                    out.append(Posting(npc, "hostile_attacking", fact.name, f"The hostile {fact.name} is attacking {who}."))
+            self._attacking[key] = [target, now]
+        for key in list(self._attacking):
+            if key not in fighting and now - self._attacking[key][1] >= HOSTILE_ATTACK_HOLD_SECONDS:
+                del self._attacking[key]
+
+        # -- closing: not fighting yet, and its distance to the player has fallen fast and steadily --------------------------
+        closing = frozenset(key for key, fact in facts.items()
+                            if fact.closing is not None and fact.closing >= CLOSING_UNITS_PER_SECOND
+                            and not fact.in_combat and fact.distance <= CLOSING_MAX_DISTANCE)
+        for key in sorted(closing - self._closing_prev):
+            if now - self._closing_at.get(key, -1e9) < CLOSING_REPEAT_SECONDS:
+                continue
+            self._closing_at[key] = now
+            fact = facts[key]
+            text = f"The hostile {fact.name} is coming at the player fast, roughly {approx_metres(fact.distance)} m away."
+            out.extend(Posting(npc, "hostile_closing", fact.name, text) for npc in earshot)
+        self._closing_prev = closing
         return out
 
 

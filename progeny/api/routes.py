@@ -1009,7 +1009,7 @@ def _build_group_messages(
     # An idle turn ends with a line saying what is happening NOW (progeny/src/closing_line.py), and while the player is gone the
     # fresh layer says so too (measured: both places beat either). Player turns keep the generic instruction.
     # Who is nearby is read live for every call (idle or a player's turn), like the presence flag: the fresh layer only.
-    closing, call_ctx = None, dc_replace(turn_context, nearby=_accumulator.nearby())
+    closing, call_ctx = None, dc_replace(turn_context, nearby=_accumulator.nearby(), player_gear=_accumulator.player_gear())
     if idle and closing_line.ENABLED:
         notes = [_closing_note(s.agent_id, turn_context) for s in group.agents if s.tier < 3]
         closing = closing_line.closing_line(notes) or None
@@ -1028,6 +1028,7 @@ def _build_group_messages(
         affordances=npc_affordances or None,
         unseen_events=unseen_events,
         wakes=wake_items,
+        loadouts={s.agent_id: _accumulator.own_loadout(s.agent_id) for s in group.agents},
         round_lines=round_lines,
         idle=idle,
         closing=closing,
@@ -1744,10 +1745,12 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
         for agent_id in all_agent_ids
         if (kernel := identity_kernel.get(agent_id)) is not None
     }
+    earshot = _accumulator.earshot_ids()
     turn_addressee = conversation_partner.resolve_with_partner(
         _accumulator.partner,
         prompt_formatter.resolve_addressee_with_source(
-            turn_context.player_input, all_agent_ids, turn_context.addressing_context),
+            turn_context.player_input, all_agent_ids, turn_context.addressing_context,
+            fuzzy_ids=[a for a in all_agent_ids if earshot is None or a in earshot]),
         all_agent_ids, turn_context.active_npc_ids,
         player_input=turn_context.player_input,
         earshot_ids=_accumulator.earshot_ids(),
@@ -1757,7 +1760,14 @@ async def _prepare_round(turn_context: TurnContext, tick_id: Any) -> _Round | No
 
     # Who fires this round: the addressee first, then the highest priority, up to the round size. The rest stay
     # eligible (their staleness keeps growing) and keep what they have not been shown (the narrative ledger).
-    chosen = round_policy.choose(_npc_signals(turn_context, all_agent_ids), turn_addressee)
+    signals = _npc_signals(turn_context, all_agent_ids)
+    # Who is heard: the addressee always answers; the rest only when the player can hear them (idle.SPEAK_RANGE_UNITS). If nobody
+    # in the room is that near and nobody was addressed, the one the policy ranks first still answers: a line to the room is not left hanging.
+    heard = [s for s in signals if s.agent_id == turn_addressee or _speaks_in_range(s.agent_id)]
+    if len(heard) < len(signals):
+        logger.info("Tick %s: out of range of the player (not picked): %s", tick_id,
+                    [s.agent_id for s in signals if s not in heard])
+    chosen = round_policy.choose(heard or signals, turn_addressee)
     fire_roster = [next(a for a in roster if a.agent_id == agent_id) for agent_id in chosen]
     logger.info("Tick %s: round of %d from %d present: %s (waiting: %s)", tick_id, len(fire_roster),
                 len(roster), chosen, [a for a in all_agent_ids if a not in chosen] or "none")
@@ -2011,6 +2021,14 @@ def _npc_distance(a: str, b: str) -> float | None:
     return math.dist(where[a], where[b])
 
 
+def _speaks_in_range(agent_id: str) -> bool:
+    """May this NPC be heard speaking by the player: within idle.SPEAK_RANGE_UNITS by the scene poll? True with no limit or no poll."""
+    if idle.SPEAK_RANGE_UNITS <= 0:
+        return True
+    near = _accumulator.within_range_of_player(agent_id, idle.SPEAK_RANGE_UNITS)
+    return True if near is None else near
+
+
 def _has_listener(agent_id: str, active: list[str]) -> bool:
     """Is the player or another NPC in earshot of this NPC? (progeny/src/idle.py has the rule.)"""
     return idle.has_listener(agent_id, active, _accumulator.is_far_away, _npc_distance)
@@ -2028,6 +2046,8 @@ def _gate_idle_speech(rnd: _Round, responses: list[AgentResponse]) -> None:
             continue
         if not rnd.speech_allowed:
             why = "the speech floor was not free"
+        elif not _speaks_in_range(resp.agent_id):
+            why = "beyond %d units of the player" % idle.SPEAK_RANGE_UNITS
         elif not _has_listener(resp.agent_id, rnd.turn_context.active_npc_ids):
             why = "nobody is listening"
         else:
@@ -2245,11 +2265,12 @@ def _prepare_idle_round() -> _Round | None:
         resting = []
         for a in roster:
             since = _fire_log.since(a.agent_id)
-            if since is None or since >= idle.NPC_COOLDOWN_SECONDS:
+            if (since is None or since >= idle.NPC_COOLDOWN_SECONDS) and _speaks_in_range(a.agent_id):   # one who cannot be heard has no turn to spend
                 resting.append(a.agent_id)
         by_id = {a.agent_id: a for a in roster if a.agent_id in resting}
         chosen = round_policy.choose(_npc_signals(ctx, list(by_id)), None, size=1)
         if not chosen:
+            _last_heartbeat = time.monotonic()   # nobody can take it (all just fired, or out of the player's range): not again at once
             return None
         _last_heartbeat = time.monotonic()
     else:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -23,7 +24,9 @@ from progeny.src.conversation_partner import (
     Being, ConversationPartner, parse_being_list, parse_participants,
 )
 from progeny.src import event_kinds
-from progeny.src.wakes import SceneView
+from progeny.src.hostile_track import CLOSING_UNITS_PER_SECOND, MAX_SCENE_AGE_MS, HostileTracker, key_of
+from progeny.src.loadout import LoadoutBoard
+from progeny.src.wakes import HostileFact, SceneView
 from progeny.src.fact_pool import NpcBitIndex
 from progeny.src.narrative_ledger import NarrativeLedger
 
@@ -75,6 +78,29 @@ def _is_placeholder_name(name: object) -> bool:
 def _is_non_agent(name: object) -> bool:
     """True for names that must never become an agent buffer, addressee or companion."""
     return name in _NON_AGENT_IDS or _is_placeholder_name(name)
+
+
+# A leading "Speaker:" label, as the CHIM plugin puts it on every player input ("Ken:going hunting."): at most three words, no digits.
+_SPEAKER_LABEL = re.compile(r"^\s*([^\W\d_][^:\n\d]{0,38}?)\s*:\s*")
+
+
+def strip_speaker_label(text: str, player_name: Optional[str] = None) -> str:
+    """The player's words without the plugin's "Name:" label (2026-12-24: NPCs were shown `Ken:the game around here.`).
+
+    With the player's name known only that label goes (the player's own); typed text that merely has a colon in it ("Remember: bring
+    it") is left alone. Without the name, a short capitalised label of at most three words goes. Only the first label is taken:
+    "Ken:note: this" is "note: this". Text with no label comes back as it was.
+    """
+    match = _SPEAKER_LABEL.match(text or "")
+    if match is None:
+        return text
+    label = match.group(1).strip()
+    if player_name and player_name.strip():
+        if label.casefold() != player_name.strip().casefold():
+            return text
+    elif not label[:1].isupper() or len(label.split()) > 3:
+        return text
+    return text[match.end():]
 
 
 def _speech_context_quality(ctx: dict) -> int:
@@ -211,6 +237,9 @@ class TurnContext:
     # Who is in range and not far away right now, from the game's own `infonpc` list (EventAccumulator.nearby()); set per call by
     # the caller and shown in the tick-fresh layer as `nearby`. Empty before the game has sent a list.
     nearby: list[dict] = field(default_factory=list)
+    # What the player holds (EventAccumulator.player_gear()): {"equipped", "style", "drawn", "last_known"}; set per call by the caller,
+    # shown in the tick-fresh layer as `player_gear`. Empty when not known.
+    player_gear: dict = field(default_factory=dict)
 
 
 class EventAccumulator:
@@ -262,6 +291,11 @@ class EventAccumulator:
         # TickPackage.actor_data. Not cleared by init or wipe (Falcon keeps it and sends it again after a
         # reconnect). Nothing reads it yet.
         self.actor_data: dict[str, dict[str, ActorDataUpdate]] = {}
+        # What each actor (NPC or player) has in hand, wears and can cast: the most recently known, built from the scene poll, `actor_data`
+        # and the registration (progeny/src/loadout.py). Kept across init and wipe like `actor_data`: Falcon sends equipment about once.
+        self.loadouts = LoadoutBoard(clock=lambda: time.monotonic())
+        # A few positions per hostile creature from the scene poll (Falcon sends only the latest): the closing speed (progeny/src/hostile_track.py).
+        self._hostile_track = HostileTracker()
         # Everyone the game lists as in range (latest `infonpc`), with far-away and status; None = never
         # seen one. `_earshot_beings` is the same list as {name: far_away}.
         self._beings: Optional[list[Being]] = None
@@ -319,6 +353,9 @@ class EventAccumulator:
         self.scene = package.scene  # replaced every tick: a missing scene means "no fresh poll"
         for update in package.actor_data:
             self.actor_data.setdefault(update.actor_name, {})[update.kind] = update
+            self.loadouts.observe_actor_data(update)
+        self._hostile_track.observe(self.scene, time.monotonic())
+        self.loadouts.observe_scene(self.scene)
 
         # Coarse earshot: all active NPCs in loaded cells can hear each other
         self._update_coarse_earshot(active_ids)
@@ -362,13 +399,14 @@ class EventAccumulator:
             event_type = event.event_type
             if event_type.startswith("addnpc") and event.parsed_data and event.parsed_data.get("name"):
                 self._registrations[event.parsed_data["name"]] = event.parsed_data
+                self.loadouts.observe_registration(event.parsed_data["name"], event.parsed_data)
             if event_type == "updatestats" and event.parsed_data:
                 self._read_stats(event.parsed_data)
 
             # Player input detection (Progeny's autonomous decision)
             if event_type in PLAYER_INPUT_TYPES:
                 has_player_input = True
-                self._pending_player_input = event.raw_data
+                self._pending_player_input = strip_speaker_label(event.raw_data, self.player_name)
                 continue
 
             # Stash _speech earshot context for gating record_player_input
@@ -457,6 +495,8 @@ class EventAccumulator:
     def _read_stats(self, stats: dict) -> None:
         """Keep an NPC's health as a fraction of its maximum (an `updatestats` with no maximum says nothing)."""
         name = str(stats.get("npc_name") or "").strip()
+        if name:
+            self.loadouts.observe_stats(name, stats)         # magicka and stamina for the loadout
         try:
             hp, hp_max = float(stats.get("health", 0.0)), float(stats.get("health_max", 0.0))
         except (TypeError, ValueError):
@@ -471,11 +511,39 @@ class EventAccumulator:
             return None
         return seen[0]
 
+    def hostile_facts(self) -> dict[str, HostileFact]:
+        """What the scene poll says about each hostile creature (by name, case-folded; the nearest of a name), or {} without a fresh poll.
+
+        The poller writes `wolf` where `infonpc` writes `Wolf`, so names are matched without case, and the `infonpc` spelling is kept when
+        it lists the name. A poll older than MAX_SCENE_AGE_MS is not used: positions are stale in seconds. `closing` is the track
+        progeny/src/hostile_track.py keeps (None until it has enough to say).
+        """
+        scene = self.scene
+        if scene is None or not scene.hostiles or scene.age_ms > MAX_SCENE_AGE_MS:
+            return {}
+        display = {key_of(b.name): b.name for b in (self._beings or [])}
+        dead = {key_of(n) for n in self._dead}
+        groups: dict[str, list] = {}
+        for hostile in scene.hostiles:
+            if key_of(hostile.name) not in dead:
+                groups.setdefault(key_of(hostile.name), []).append(hostile)
+        facts: dict[str, HostileFact] = {}
+        for key, hostiles in groups.items():
+            fighting = [h for h in hostiles if h.in_combat]
+            facts[key] = HostileFact(
+                name=display.get(key, hostiles[0].name), distance=min(h.distance for h in hostiles), in_combat=bool(fighting),
+                target=next((h.target for h in fighting if h.target), ""), targets_player=any(h.targets_player for h in fighting),
+                sees_player=any(h.player_sees for h in hostiles), closing=self._hostile_track.closing_speed(key))
+        return facts
+
     def nearby(self) -> list[dict]:
         """Who is in range and not far away (the game's own `infonpc` list), for the shared scene.
 
         An entry: {"name", "npc": true (another agent), "count" (several of one name), "status": ["hostile", "in combat"]
-        (the game's marks, nothing inferred), "distance_from_player" (game units, only when a scene poll has the name)}.
+        (the game's marks, nothing inferred), "distance_from_player" (game units, only when a scene poll has the name)}. A hostile
+        creature the scene poll also reports gets what it says: "in combat" (the game never marks a creature so in `infonpc`),
+        "fighting" (its combat target), "in_player_sight" (the player has line of sight to it), and "closing_on_player": true when
+        its distance to the player has been falling at a run (progeny/src/hostile_track.py).
         The dead, the far away, the player and anything unlisted are left out. Agents come first, then the hostile and fighting,
         then the rest, at most NEARBY_MAX. Empty when the game has sent no list.
         """
@@ -483,6 +551,8 @@ class EventAccumulator:
             return []
         fighting = set(self.situation().get("in_combat", []))
         registered = set(self._active_npc_ids)
+        facts = self.hostile_facts()
+        player = self.player_name or "the player"
         rows: dict[str, dict] = {}
         for being in self._beings:
             name = being.name
@@ -502,11 +572,34 @@ class EventAccumulator:
             if status:
                 entry["status"] = status
             distance = self.distance_to_player(name)
+            fact = facts.get(key_of(name))
+            if fact is not None:
+                distance = fact.distance
+                if fact.in_combat and "in combat" not in status:
+                    status.append("in combat")
+                    entry["status"] = status
+                if fact.in_combat and (fact.targets_player or fact.target):
+                    entry["fighting"] = player if fact.targets_player else fact.target
+                entry["in_player_sight"] = fact.sees_player
+                if fact.closing is not None and fact.closing >= CLOSING_UNITS_PER_SECOND:
+                    entry["closing_on_player"] = True
             if distance is not None:
                 entry["distance_from_player"] = round(distance)
+            if name in registered:
+                gear = self.loadouts.public(name)
+                if gear:
+                    entry["gear"] = gear
             out.append((0 if name in registered else 1 if status else 2, entry))
         out.sort(key=lambda pair: pair[0])   # stable: the game's order within a group
         return [entry for _, entry in out[:NEARBY_MAX]]
+
+    def player_gear(self) -> dict:
+        """What the player holds, for the shared scene (see progeny/src/loadout.py); {} when not known."""
+        return self.loadouts.player_gear(self.player_name)
+
+    def own_loadout(self, name: str) -> dict:
+        """What this NPC knows of its own kit: hands, worn, castable spells, magicka, stamina, arrows; {} when not known."""
+        return self.loadouts.own(name)
 
     def player_frame(self) -> dict[str, str]:
         """Who the player is, for the scene: the name Falcon reports (left out until it has) and the sex.
@@ -567,9 +660,11 @@ class EventAccumulator:
             if "hostile" in being.status:
                 hostile[being.name] = hostile.get(being.name, 0) + 1
         if self.scene is not None:
+            known = {key_of(n): n for n in [*self._active_npc_ids, *(b.name for b in (self._beings or []))]}
             for npc in self.scene.npcs:
-                if npc.in_combat and npc.name not in self._dead and npc.name not in fighting:
-                    fighting.append(npc.name)
+                name = known.get(key_of(npc.name), npc.name)     # the poller says `delphine`, the game's lists say Delphine
+                if npc.in_combat and name not in self._dead and name not in fighting:
+                    fighting.append(name)
         out: dict[str, list[str]] = {}
         if fighting:
             out["in_combat"] = fighting
@@ -630,7 +725,8 @@ class EventAccumulator:
         return SceneView(
             location=self.current_location, list_version=self._list_version, listed=listed, hostile=hostile,
             hostile_near=frozenset(hostile_near), in_combat=frozenset(self.situation().get("in_combat", [])),
-            registered=frozenset(n for n in self._active_npc_ids if n not in self._dead))
+            registered=frozenset(n for n in self._active_npc_ids if n not in self._dead),
+            hostile_facts=self.hostile_facts())
 
     def _is_non_agent(self, name: object) -> bool:
         """True for names that must never become an agent: the built-in set, placeholders, the player's name."""
@@ -749,13 +845,28 @@ class EventAccumulator:
         return context
 
     def distance_to_player(self, name: str) -> Optional[float]:
-        """Game units from the player to this NPC per the latest scene poll, or None (no poll, or not in it)."""
+        """Game units from the player to this NPC per the latest scene poll, or None (no poll, or not in it).
+
+        The poller writes some names in lower case (`delphine` for Delphine), so names are matched without case.
+        """
         if self.scene is None:
             return None
+        key = key_of(name)
         for npc in self.scene.npcs:
-            if npc.name == name:
+            if key_of(npc.name) == key:
                 return npc.distance
         return None
+
+    def within_range_of_player(self, name: str, units: float) -> Optional[bool]:
+        """Is this NPC within `units` of the player, by the latest scene poll? None when there is no poll.
+
+        The poll lists the nearest agents; one it does not list is farther than the nearest it does (or beyond its radius), so with a
+        poll an NPC that is not in it is out of range, not unknown.
+        """
+        if self.scene is None:
+            return None
+        distance = self.distance_to_player(name)
+        return False if distance is None else distance <= units
 
     def is_far_away(self, name: str) -> Optional[bool]:
         """True when the latest `infonpc` list marks this NPC "(far away)" OR does not list it at all (out of range).
@@ -1142,5 +1253,6 @@ class EventAccumulator:
         self._dead.clear()
         self._registrations.clear()
         self.scene = None
+        self._hostile_track.reset()
         self.partner.clear()
         self.ledger.reset()

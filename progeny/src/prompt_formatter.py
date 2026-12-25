@@ -49,7 +49,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from progeny.src import context_dedupe, event_kinds
+import re
+
+from progeny.src import context_dedupe, event_kinds, name_match
 from shared.config import settings
 from shared.constants import EMOTIONAL_AXES, EMOTIONAL_DIM, ZERO_SEMAGRAM
 from progeny.src.agent_scheduler import ScheduledAgent
@@ -116,7 +118,12 @@ hostile creatures or people in range ("Bear x2" = two of them). Everyone present
 react to it as your agent would.
     nearby (only when someone is): who is in range and not far away right now, from the game's own list. An entry has the name, \
 npc (another agent like you), count (several of that name), status (the game's marks: hostile, in combat) and distance_from_player \
-in game units when it is known. Being listed does not say whether it can see you, or is attacking.
+in game units when it is known. For a hostile creature it may also say fighting (who it is fighting), in_player_sight (whether the \
+player can see it) and closing_on_player (it has been coming at the player at a run). Without those, being listed does not say whether \
+it can see you, or is attacking. An entry with npc true may carry gear: what that agent has in its hands (equipped, with style: melee, \
+ranged or magic, a guess from the item's name), drawn when its weapon is out, casts (some spells it can cast), and last_known when that \
+is not being reported right now. Use it as you would what you can see of someone else's weapon.
+    player_gear (only when known): what the player holds, in the same terms as gear.
     player: who the player is: name (once the game has reported it) and sex. "The player" in \
 these instructions and in the scene is this person.
     player_status (only when the player is not here): says the player has left and cannot see or hear you. Then nobody is there to \
@@ -127,6 +134,8 @@ off, and you may answer it or let it pass, as your agent would.
   agents[]: private per-agent data — their inner state, memories, goals.
     Only YOU (as that agent's mind) see their full internal state.
     Other agents see only the group_display surface.
+    An agent's loadout, when it has one, is its own kit: right_hand and left_hand, style, weapon_drawn, worn, spells it can cast, \
+magicka and stamina as percentages, and arrows_and_bolts. It is what you could do, not what you must.
     An agent's recent_events are what it has not yet seen of what happened (earlier_events_not_shown \
 counts older ones left out). An agent's wake, present only when there is something, lists things \
 that just happened which it may react to, oldest first, each with how many seconds ago. They are \
@@ -259,10 +268,20 @@ def instruction_with(closing: str | None) -> str:
 ADDRESSEE_UNRESOLVED: Any = object()
 
 
+def _says_name(input_lower: str, name: str) -> bool:
+    """The name (or its first word) stands in the line as a WORD. A substring was not enough: Hod is in "should", Sven in "seven"."""
+    first = re.split(r"[\s-]+", name.strip())[0] if name.strip() else ""
+    for form in {name.lower(), first.lower()}:
+        if form and re.search(rf"(?<![a-z0-9]){re.escape(form)}(?![a-z0-9])", input_lower):
+            return True
+    return False
+
+
 def resolve_addressee_with_source(
     player_input: str,
     roster_ids: list[str],
     speech_earshot: dict | None = None,
+    fuzzy_ids: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """(addressee, source) for the player's line, resolved against ALL the agent ids in the turn.
 
@@ -270,7 +289,9 @@ def resolve_addressee_with_source(
     "speaker" (an NPC spoke to the player last) or None (nobody in particular).
 
     Resolution order:
-      1. Name match in player input (fuzzy: case-insensitive substring)
+      1. Name match in player input: the name as a word, case-insensitive; failing that (`fuzzy_ids`, the NPCs
+         that are NEARBY) the nearby NPC whose name sounds closest to a name said to someone ("Delfini, play" for
+         Delphine: speech-to-text mishears names), when one is clear enough (progeny/src/name_match.py)
       2. The listener the game reported for the player's own utterance (the NPC the player is
          facing), so a bare follow-up like "ok" stays with whoever was spoken to. Only when the
          _speech speaker is not an agent, i.e. it really is the player talking.
@@ -284,14 +305,14 @@ def resolve_addressee_with_source(
         return None, None
     input_lower = player_input.lower()
 
-    # 1. Name mentioned in player input
+    # 1. Name mentioned in player input: the full name or its first word ("Afelir Morel" -> "afelir"), as a word
     for agent_id in roster_ids:
-        # Match on first name or full name, case-insensitive
-        name_lower = agent_id.lower()
-        # Try full name and first token (handles "Afelir Morel" -> "afelir")
-        first_name = name_lower.split()[0] if " " in name_lower else name_lower
-        if name_lower in input_lower or first_name in input_lower:
+        if _says_name(input_lower, agent_id):
             return agent_id, "name"
+    if fuzzy_ids:
+        heard = name_match.closest_name(player_input, [a for a in fuzzy_ids if a in roster_ids])
+        if heard is not None:
+            return heard, "name"
 
     if speech_earshot is not None:
         speaker = speech_earshot.get("speaker", "")
@@ -376,8 +397,11 @@ def build_prompt(
     idle: bool = False,
     round_lines: list[dict[str, str]] | None = None,
     closing: str | None = None,
+    loadouts: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """Build the chat completion array for a dispatch group.
+
+    loadouts maps agent_id -> that NPC's own kit (progeny/src/loadout.py `own`); it goes in the NPC's block as `loadout` (Tiers 0 to 2).
 
     closing is an idle turn's closing line ("Right now: ..."), put in front of the last sentence of the instruction (instruction_with).
 
@@ -427,7 +451,7 @@ def build_prompt(
             turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
             fact_pool, memory_bundles, speech_earshot, identities,
             skip_stable=True, addressee_id=addressee_id, affordances=affordances,
-            unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines,
+            unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines, loadouts=loadouts,
         )
         rest = json.dumps(data_payload, indent=None) + "\n\n" + instruction_with(closing)
         return [
@@ -440,7 +464,7 @@ def build_prompt(
         turn_context, roster, all_active_npc_ids, harmonic_state, emotional_deltas,
         fact_pool, memory_bundles, speech_earshot, identities,
         skip_stable=(stable_prefix is not None), addressee_id=addressee_id,
-        affordances=affordances, unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines,
+        affordances=affordances, unseen_events=unseen_events, wakes=wakes, idle=idle, round_lines=round_lines, loadouts=loadouts,
     )
 
     if stable_prefix:
@@ -503,6 +527,7 @@ def _build_data_payload(
     wakes: dict[str, list[dict[str, Any]]] | None = None,
     idle: bool = False,
     round_lines: list[dict[str, str]] | None = None,
+    loadouts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the JSON data payload for message 2.
 
@@ -542,6 +567,7 @@ def _build_data_payload(
             affordance=(affordances or {}).get(scheduled.agent_id),
             unseen=(unseen_events.get(scheduled.agent_id, []) if unseen_events is not None else None),
             wake=(wakes or {}).get(scheduled.agent_id),
+            loadout=(loadouts or {}).get(scheduled.agent_id),
         )
         # Speaking role: addressee responds fully, bystanders stay quiet,
         # group_addressed means everyone can speak but should differentiate.
@@ -731,6 +757,10 @@ def _build_group_context_fresh(
     if ctx.nearby:
         group["nearby"] = [dict(n) for n in ctx.nearby]
 
+    # What the player holds (set per call by the caller from live state, like `nearby`).
+    if ctx.player_gear:
+        group["player_gear"] = dict(ctx.player_gear)
+
     # The player is gone (a standing state, set per call by the caller): in the fresh layer, next to the turn, where it was measured to work.
     if ctx.player_status:
         group["player_status"] = ctx.player_status
@@ -788,8 +818,11 @@ def _build_agent_block(
     affordance: dict[str, Any] | None = None,
     unseen: list[str] | None = None,
     wake: list[dict[str, Any]] | None = None,
+    loadout: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a single agent block (Layer 2) scaled by tier AND urgency.
+
+    `loadout` is this NPC's own kit (progeny/src/loadout.py): shown at Tiers 0 to 2, with its affordances.
 
     `wake` is what has just happened that this NPC may react to (progeny/src/wakes.py); shown at Tiers 0 to 2.
 
@@ -841,6 +874,8 @@ def _build_agent_block(
         }
         if affordance:
             block["affordances"] = affordance
+        if loadout:
+            block["loadout"] = loadout
         if buf and buf.active_task:
             block["active_task"] = buf.active_task
         if recent_events:
@@ -866,6 +901,8 @@ def _build_agent_block(
             block["identity"] = identity_clause
         if affordance:
             block["affordances"] = affordance
+        if loadout:
+            block["loadout"] = loadout
         if recent_events:
             block["recent_events"] = recent_events
         if not_shown:
@@ -913,6 +950,8 @@ def _build_agent_block(
         block["identity"] = identity_clause
     if affordance:
         block["affordances"] = affordance
+    if loadout:
+        block["loadout"] = loadout
 
     # --- Curvature-driven truncation gradient (Tier 0 only) ---
     if urgency < 0.7:
