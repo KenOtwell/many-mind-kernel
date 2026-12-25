@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -61,11 +62,24 @@ class GamedataDump:
         self._lines = 0
         self._counted = False
         self._hands: dict[str, dict[str, str]] = {}
+        # record() runs in worker threads (asyncio.to_thread) and the plugin posts several bodies at once: without
+        # this lock two writers interleaved inside one long line of bodies.jsonl (seen 2026-12-25: a spells body
+        # split in two) and could write the same <actor>__<kind>.json at the same time.
+        self._lock = threading.Lock()
 
     def record(self, body: str, updates: list[dict]) -> None:
         """Write one body and what was parsed from it. Blocking and small; call it from a thread."""
         if not self.enabled or not updates:
             return
+        with self._lock:
+            if not self._write(body, updates):
+                return
+        for update in updates:
+            if update["kind"] == "equipment":
+                self._log_hands(update["actor_name"], update["data"])
+
+    def _write(self, body: str, updates: list[dict]) -> bool:
+        """The file part of record(); True when it worked. Caller holds the lock."""
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             try:
@@ -78,10 +92,8 @@ class GamedataDump:
             self._append_line(body)
         except OSError:
             logger.exception("gamedata dump failed")
-            return
-        for update in updates:
-            if update["kind"] == "equipment":
-                self._log_hands(update["actor_name"], update["data"])
+            return False
+        return True
 
     def _append_line(self, body: str) -> None:
         if not self._counted:

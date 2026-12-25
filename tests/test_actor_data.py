@@ -278,3 +278,27 @@ class TestRealBodies:
     def test_the_hands_of_a_real_equipment_body(self):
         (update,) = parse_gamedata(json.dumps(REAL_EQUIPMENT))
         assert hands_of(update["data"]) == {"left_hand": "", "right_hand": "Hunting Bow"}
+
+
+class TestConcurrentWrites:
+    def test_bodies_written_from_many_threads_never_interleave(self, tmp_path):
+        import threading
+
+        dump = GamedataDump(tmp_path, enabled=True)
+        big = {"actor_name": "Ken", "actor_type": "player", "type": "spells",
+               "spells": [{"baseid": f"FE{n:06X}", "casting_type": 0, "delivery": 0, "name": "Bedroll Spell NPCs"} for n in range(400)]}
+        small = {"actor_name": "Faendal", "actor_type": "npc", "type": "stats", "stats": {"health": 1.0}}
+        bodies = [json.dumps(big), json.dumps(small)] * 12
+
+        def work(body):
+            dump.record(body, parse_gamedata(body))
+
+        threads = [threading.Thread(target=work, args=(b,)) for b in bodies]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        lines = (tmp_path / "bodies.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == len(bodies)
+        assert all(json.loads(line) for line in lines)  # every line is one whole body
+        assert json.loads((tmp_path / "Ken__spells.json").read_text(encoding="utf-8"))["spells"][399]["baseid"] == "FE00018F"
