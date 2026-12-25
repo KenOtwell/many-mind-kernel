@@ -161,6 +161,7 @@ _presence = wakes.PresenceBoard()
 IDENTITY_RETRY_SECONDS = 30.0
 _identity_retry_after: dict[str, float] = {}
 _wake_detector = wakes.WakeDetector(is_named=lambda name: _is_named(name))
+_errands = wakes.ErrandWatcher()
 # Idle rounds (progeny/src/idle.py): where an NPC's own line goes when nobody spoke (the WebSocket sets it while Falcon is
 # connected: an `unsolicited` frame sink), the one worker that fires them, and how many times in a row idle NPCs have
 # handed a line to a named listener with no player line and no new event between.
@@ -1249,6 +1250,7 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
         _own_lines.reset()  # nothing the old session said is remembered; Falcon will never settle it
         _fire_log.reset()   # nobody has fired in the new session
         _wake_detector.reset()  # the next view of the scene is a baseline again
+        _errands.reset()
         _wake_board.reset()
         _presence.reset()
         _reset_heartbeat()
@@ -1283,6 +1285,9 @@ async def _post_wakes(package: TickPackage) -> None:
         if e.event_type == "_speech" and e.parsed_data and str(e.parsed_data.get("speaker") or "") in view.registered:
             _note_npc_speech()
     for posting in _wake_detector.observe(view) + wakes.speech_wakes(events, view.registered, _accumulator._is_non_agent):
+        _apply_posting(posting)
+    tasks = {n: b.active_task for n, b in _accumulator._agent_buffers.items() if b.active_task and n in view.registered}
+    for posting in _errands.observe(tasks, view.registered, _npc_distance, idle.EARSHOT_UNITS):
         _apply_posting(posting)
     for heard in wakes.overheard_lines(events, view.registered, _accumulator._is_non_agent):
         await _hear_game_line(heard)
@@ -2021,6 +2026,11 @@ def _npc_distance(a: str, b: str) -> float | None:
     return math.dist(where[a], where[b])
 
 
+# News that still earns an NPC a turn when the player is out of its range: danger (it may act), a line another NPC said TO it (a
+# conversation among NPCs goes on without the player: the answer is allowed, see _is_conversation) and the arrival of the one it is sent to.
+UNHEARD_KEEP = closing_line.DANGER_KINDS | frozenset({"spoken_to", "errand_target_near"})
+
+
 def _speaks_in_range(agent_id: str) -> bool:
     """May this NPC be heard speaking by the player: within idle.SPEAK_RANGE_UNITS by the scene poll? True with no limit or no poll."""
     if idle.SPEAK_RANGE_UNITS <= 0:
@@ -2032,6 +2042,19 @@ def _speaks_in_range(agent_id: str) -> bool:
 def _has_listener(agent_id: str, active: list[str]) -> bool:
     """Is the player or another NPC in earshot of this NPC? (progeny/src/idle.py has the rule.)"""
     return idle.has_listener(agent_id, active, _accumulator.is_far_away, _npc_distance)
+
+
+def _is_conversation(rnd: _Round, resp: AgentResponse) -> bool:
+    """Is this line NPC to NPC: said to one by name (or a `Talk` target) who is within earshot of the speaker, or the answer to a line
+    one said to it? Such a line is delivered even when the player is out of range (Ken, 2026-12-25: NPCs may talk without him when they
+    are actually communicating, not just muttering; "go and tell Hilde" has to work). Distances are the scene poll's; an unknown one is no."""
+    speaker = resp.agent_id
+    def near(other: str) -> bool:
+        d = _npc_distance(speaker, other)
+        return d is not None and d <= idle.EARSHOT_UNITS
+    if any(near(listener) for listener in _addressed_listeners(rnd, resp)):
+        return True
+    return any(w.kind == "spoken_to" and near(w.subject) for w in _wake_board.pending(speaker))
 
 
 def _gate_idle_speech(rnd: _Round, responses: list[AgentResponse]) -> None:
@@ -2046,8 +2069,8 @@ def _gate_idle_speech(rnd: _Round, responses: list[AgentResponse]) -> None:
             continue
         if not rnd.speech_allowed:
             why = "the speech floor was not free"
-        elif not _speaks_in_range(resp.agent_id):
-            why = "beyond %d units of the player" % idle.SPEAK_RANGE_UNITS
+        elif not _speaks_in_range(resp.agent_id) and not _is_conversation(rnd, resp):
+            why = "beyond %d units of the player, and not said to an NPC in earshot" % idle.SPEAK_RANGE_UNITS
         elif not _has_listener(resp.agent_id, rnd.turn_context.active_npc_ids):
             why = "nobody is listening"
         else:
@@ -2166,6 +2189,12 @@ def _idle_candidates() -> list[str]:
     for agent_id in _accumulator.present_npc_ids():          # an NPC the game no longer lists is not here to be woken
         if not _wake_board.has_news(agent_id):
             continue
+        if not _speaks_in_range(agent_id):
+            # The player cannot hear it, so its chatter is never delivered (2026-12-25: 96 of 119 idle calls were arrivals, departures and
+            # overheard lines of NPCs out of range, all dropped after the model had been asked). Danger still earns a turn: it may act.
+            _wake_board.discard_news_except(agent_id, UNHEARD_KEEP)
+            if not _wake_board.has_news(agent_id):
+                continue
         since = _fire_log.since(agent_id)
         if since is not None and since < idle.NPC_COOLDOWN_SECONDS and not _is_answerer(agent_id):
             continue

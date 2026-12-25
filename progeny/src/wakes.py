@@ -393,6 +393,54 @@ class WakeDetector:
         return out
 
 
+def _mentions(text: str, name: str) -> bool:
+    """Does `text` name this NPC: its whole name or its first word (three letters or more), as a word, without case."""
+    first = re.split(r"[\s-]+", name.strip())[0] if name.strip() else ""
+    for form in {name.strip().casefold(), first.casefold()}:
+        if len(form) >= 3 and re.search(rf"(?<![\w]){re.escape(form)}(?![\w])", text.casefold()):
+            return True
+    return False
+
+
+class ErrandWatcher:
+    """An NPC on an errand is told when the one it is to find comes within its earshot (Ken, 2026-12-25).
+
+    "Go tell Hilde the ale is ready": the NPC takes `SetCurrentTask` ("Tell Hilde the ale is ready") and goes. Nothing else would wake it
+    when it gets there if neither is near the player (the arrival wakes are about the PLAYER's range, and an NPC out of the player's
+    range gets no turn for chatter). So: for each NPC with an active task that names another present NPC, the moment that NPC is within
+    `earshot` units of it (scene poll, NPC to NPC) it gets one `errand_target_near` wake: "Hilde is now within earshot of you." An edge,
+    not a standing condition: it fires again only after the two have been apart. The wake restates the task and says the NPC can tell them now (measured against the real model, 20 trials
+    each, a runner told "Tell Hulda the ale is ready" with Hulda in earshot and the player far off: "Hulda is now within earshot of you" got
+    the message said to her 2 of 12 times, one NPC read the task as "Fetch ale from Hulda"; with "Your task: ..." added 9 of 20; with "you
+    can tell them now" 16 of 20, the same as the imperative "Say it to them now, in your own words"). The NPC chooses.
+    """
+
+    def __init__(self) -> None:
+        self._near: set[tuple[str, str]] = set()
+
+    def reset(self) -> None:
+        self._near.clear()
+
+    def observe(self, tasks: dict[str, str], present: Collection[str],
+                distance: Callable[[str, str], Optional[float]], earshot: float) -> list[Posting]:
+        out: list[Posting] = []
+        near: set[tuple[str, str]] = set()
+        for npc, task in sorted(tasks.items()):
+            if not (task or "").strip():
+                continue
+            for other in sorted(present):
+                if other == npc or not _mentions(task, other):
+                    continue
+                d = distance(npc, other)
+                if d is not None and d <= earshot:
+                    near.add((npc, other))
+                    if (npc, other) not in self._near:
+                        out.append(Posting(npc, "errand_target_near", other,
+                                           f"{other} is now within earshot of you; you can tell them now. Your task: {task.strip().rstrip('.')}."))
+        self._near = near
+        return out
+
+
 def speech_wakes(events: Collection[Any], present: Collection[str],
                  is_non_agent: Callable[[object], bool] = lambda name: False) -> list[Posting]:
     """An NPC's line directed at another NPC wakes the one it was said to (the words are in the narrative cache)."""
@@ -512,6 +560,18 @@ class WakeBoard:
         for agent in holders:
             self.post(agent, kind, subject, text)
         return holders
+
+    def discard_news_except(self, agent_id: str, keep: Collection[str]) -> int:
+        """Drop the pending news (not the silent reasons) of kinds outside `keep`; how many went. For news nobody would hear it spoken."""
+        items = self._pending.get(agent_id, [])
+        kept = [w for w in items if w.silent or not w.text or w.kind in keep]
+        dropped = len(items) - len(kept)
+        if dropped:
+            if kept:
+                self._pending[agent_id] = kept
+            else:
+                del self._pending[agent_id]
+        return dropped
 
     def has(self, agent_id: str) -> bool:
         return bool(self._pending.get(agent_id))

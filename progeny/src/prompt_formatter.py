@@ -99,7 +99,8 @@ whatever its tier; a Tier 2-3 agent mostly just sets dials, but it may act when 
   Talk: speak to a target, an NPC or the player. LookAt: turn your attention to a target. \
 EndConversation: stop talking. Relax: stand down and idle. WaitHere: stay where you are. \
 Follow: follow a target. FreeRoam: stop following or waiting and move freely. SetCurrentTask: \
-note what you are now doing (the target is the task). Attack / AttackHunt: attack a target / \
+note what you are now doing (the target is the task); when you agree to an errand, such as taking a message to someone, note it \
+this way, for example the task "Tell Hulda the ale is ready", and you will be told when they are near. Attack / AttackHunt: attack a target / \
 hunt it down. SheatheWeapon: put your weapon away.
   A performer's block also has `perform`, listing its songs and instruments. Use \
 {{"command": "PlaySong", "target": "<a song or instrument from its lists>"}}; "StopSong" ends a \

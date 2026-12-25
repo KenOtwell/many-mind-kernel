@@ -35,13 +35,14 @@ LAST_LINE_CHARS = 160
 _RANK = {
     "combat_started": 0, "combat_ended": 0, "hostile_seen": 0, "hostile_near": 0, "hostile_gone": 0,
     "hostile_attacking": 0, "hostile_closing": 0,
-    "spoken_to": 1, "heard": 2,
+    "spoken_to": 1, "errand_target_near": 1, "heard": 2,
     "arrived": 3, "left": 3, "self_arrived": 3, "self_left": 3, "player_entered": 3,
     "player_left": 4,
 }
 _UNRANKED = 5
 # The wakes that say something dangerous is going on: the line then names who is nearby. (`hostile_gone` and `combat_ended` are not.)
 _DANGER = frozenset({"combat_started", "hostile_seen", "hostile_near", "hostile_attacking", "hostile_closing"})
+DANGER_KINDS = _DANGER     # public: what is worth an NPC's turn even when the player cannot hear it (progeny/api/routes.py)
 
 
 @dataclass
