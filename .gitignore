@@ -53,3 +53,4 @@ sessions/
 
 # Generated speech audio served to the CHIM plugin (falcon/src/speech_audio.py)
 soundcache/
+gamedata_dump/

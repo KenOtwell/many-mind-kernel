@@ -8,6 +8,7 @@ import pytest
 
 from falcon.api import routes
 from falcon.src.event_parsers import MAX_INVENTORY_ENTRIES, parse_gamedata
+from falcon.src.gamedata_dump import MAX_LOG_LINES, GamedataDump, hands_of
 from falcon.src.tick_accumulator import TickAccumulator
 from progeny.src.event_accumulator import EventAccumulator
 from shared.schemas import TickPackage, TypedEvent
@@ -120,6 +121,12 @@ class TestAccumulator:
         assert acc.update_actor_data([{"kind": "stats"}, parse_gamedata(json.dumps(STATS))[0]]) == 1
 
 
+@pytest.fixture(autouse=True)
+def _dump_to_tmp(monkeypatch, tmp_path):
+    """The route writes a debug dump; never into the repo."""
+    monkeypatch.setattr(routes, "_gamedata_dump", GamedataDump(tmp_path / "dump", enabled=True))
+
+
 class FakeRequest:
     def __init__(self, body: dict | str, path: str = "//gamedata.php") -> None:
         self._body = (body if isinstance(body, str) else json.dumps(body)).encode("utf-8")
@@ -166,3 +173,108 @@ class TestProgenyStore:
         acc = EventAccumulator()
         acc.ingest(TickPackage.model_validate({"events": []}))
         assert acc.actor_data == {}
+
+
+HANDS_BODY = {"actor_name": "Farengar", "actor_type": "npc", "gamets": 1,
+              "equipment": {"left_hand": {"baseid": "0001CB2B", "name": "Flames"},
+                            "right_hand": {"baseid": "0001CB2C", "name": "Staff of Magelight"},
+                            "armor": {"baseid": "00012E49", "name": "Mage Robes"}}}
+
+
+class TestDump:
+    def test_the_latest_full_body_is_kept_per_actor_and_kind(self, tmp_path):
+        dump = GamedataDump(tmp_path, enabled=True)
+        body = json.dumps(HANDS_BODY)
+        dump.record(body, parse_gamedata(body))
+        written = json.loads((tmp_path / "Farengar__equipment.json").read_text(encoding="utf-8"))
+        assert written == HANDS_BODY
+        assert (tmp_path / "bodies.jsonl").read_text(encoding="utf-8").count("\n") == 1
+
+    def test_one_file_per_kind_of_a_body_and_unsafe_names_are_made_safe(self, tmp_path):
+        dump = GamedataDump(tmp_path, enabled=True)
+        body = json.dumps({"actor_name": "../Evil: Name", "stats": {"health": 1}, "items": [1]})
+        dump.record(body, parse_gamedata(body))
+        names = sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".json")
+        assert names == ["Evil_Name__inventory.json", "Evil_Name__stats.json"]
+        assert all(p.parent == tmp_path for p in tmp_path.iterdir())
+
+    def test_hands_are_logged_when_they_change_and_only_then(self, tmp_path, caplog):
+        dump = GamedataDump(tmp_path, enabled=True)
+        body = json.dumps(HANDS_BODY)
+        with caplog.at_level("INFO", logger="falcon.src.gamedata_dump"):
+            dump.record(body, parse_gamedata(body))
+            dump.record(body, parse_gamedata(body))
+            changed = json.dumps(dict(HANDS_BODY, equipment={"left_hand": {"name": ""}, "right_hand": {"name": "Iron Dagger"}}))
+            dump.record(changed, parse_gamedata(changed))
+        lines = [r.message for r in caplog.records if "Equipment hands" in r.message]
+        assert len(lines) == 2
+        assert "left_hand=Flames" in lines[0] and "right_hand=Staff of Magelight" in lines[0]
+        assert "left_hand=-" in lines[1] and "right_hand=Iron Dagger" in lines[1]
+
+    def test_the_jsonl_is_capped(self, tmp_path):
+        dump = GamedataDump(tmp_path, enabled=True)
+        body = json.dumps(HANDS_BODY)
+        for _ in range(MAX_LOG_LINES + 25):
+            dump.record(body, parse_gamedata(body))
+        assert (tmp_path / "bodies.jsonl").read_text(encoding="utf-8").count("\n") == MAX_LOG_LINES
+
+    def test_off_means_nothing_is_written(self, tmp_path):
+        dump = GamedataDump(tmp_path / "off", enabled=False)
+        body = json.dumps(HANDS_BODY)
+        dump.record(body, parse_gamedata(body))
+        assert not (tmp_path / "off").exists()
+
+    def test_a_disk_error_never_escapes(self, tmp_path):
+        blocker = tmp_path / "file"
+        blocker.write_text("x")
+        GamedataDump(blocker / "sub", enabled=True).record(json.dumps(HANDS_BODY), parse_gamedata(json.dumps(HANDS_BODY)))
+
+    def test_hands_of_reads_objects_strings_and_nothing(self):
+        assert hands_of({"left_hand": {"name": "Flames"}, "armor": {"name": "x"}, "rightHand": "Sword"}) == {
+            "left_hand": "Flames", "rightHand": "Sword"}
+        assert hands_of(None) == {} and hands_of([1]) == {}
+
+
+class TestRouteWritesTheDump:
+    async def test_a_post_leaves_its_full_body_on_disk(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(routes, "_gamedata_dump", GamedataDump(tmp_path / "d", enabled=True))
+        monkeypatch.setattr(routes, "_tick_accumulator", TickAccumulator(interval_seconds=60.0, on_package=_sink))
+        await routes.comm_endpoint_catchall(FakeRequest(HANDS_BODY))
+        assert json.loads((tmp_path / "d" / "Farengar__equipment.json").read_text(encoding="utf-8")) == HANDS_BODY
+
+
+# Bodies exactly as the plugin sent them on 2026-12-25 (gamedata_dump/), shortened.
+REAL_EQUIPMENT = {
+    "actor_name": "Faendal", "actor_type": "npc",
+    "equipment": {"amulet": {"baseid": "", "name": ""}, "armor": {"baseid": "0006C1D9", "name": "Clothes"},
+                  "backpack": {"baseid": "", "name": ""}, "boots": {"baseid": "000209A5", "name": "Boots"},
+                  "cape": {"baseid": "", "name": ""}, "gloves": {"baseid": "", "name": ""},
+                  "helmet": {"baseid": "", "name": ""}, "left_hand": {"baseid": "", "name": ""},
+                  "right_hand": {"baseid": "00013985", "name": "Hunting Bow"}, "ring": {"baseid": "", "name": ""}},
+    "gamets": 6395334, "timestamp": "19378416145400", "type": "equipment"}
+REAL_ITEMS = {"actor_name": "Ken", "actor_type": "player", "gamets": 1, "timestamp": "1", "type": "inventory",
+              "items": [{"baseid": "00034C5E", "count": 1, "name": "Ale"}]}
+REAL_FURNITURE = {"actor_name": "Faendal", "actor_type": "npc", "furniture": "", "gamets": 6259663,
+                  "timestamp": "19319573718700", "type": "furniture"}
+REAL_SPELLS = {"actor_name": "Alvor", "actor_type": "npc", "gamets": 7666158, "timestamp": "1", "type": "spells",
+               "spells": [{"baseid": "FE174803", "casting_type": 0, "delivery": 0, "name": "Attack Speed Controller NPC Ability"}]}
+REAL_STATS = {"actor_name": "Alvor", "actor_type": "npc", "gamets": 7818279, "timestamp": "2", "type": "stats",
+              "stats": {"health": 50.89, "health_max": 131.0, "level": 10, "magicka": 68.0, "magicka_max": 68.0,
+                        "scale": 1.01, "stamina": 25.3, "stamina_max": 86.0}}
+
+
+class TestRealBodies:
+    @pytest.mark.parametrize("body, kind", [
+        (REAL_EQUIPMENT, "equipment"), (REAL_ITEMS, "inventory"), (REAL_FURNITURE, "furniture"),
+        (REAL_SPELLS, "spells"), (REAL_STATS, "stats")])
+    def test_a_real_body_is_exactly_one_update_of_its_kind(self, body, kind):
+        updates = parse_gamedata(json.dumps(body))
+        assert [u["kind"] for u in updates] == [kind]  # the body's own `type` key is not a second update
+
+    def test_an_empty_furniture_name_means_not_using_any_and_passes_through(self):
+        (update,) = parse_gamedata(json.dumps(REAL_FURNITURE))
+        assert update["data"] == ""
+
+    def test_the_hands_of_a_real_equipment_body(self):
+        (update,) = parse_gamedata(json.dumps(REAL_EQUIPMENT))
+        assert hands_of(update["data"]) == {"left_hand": "", "right_hand": "Hunting Bow"}

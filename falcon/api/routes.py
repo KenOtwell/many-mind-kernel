@@ -29,6 +29,7 @@ from shared.constants import PLAYER_INPUT_TYPES
 from falcon.src.wire_protocol import parse_event, format_turn_response
 from falcon.src import progeny_protocol
 from falcon.src.event_parsers import parse_gamedata, parse_mmk_scene, parse_typed_data
+from falcon.src.gamedata_dump import GamedataDump
 from falcon.src.speech_audio import SOUNDCACHE_URL, SoundCache, audio_key, speech_text
 from falcon.src.speech_ledger import LineInfo, SpeechLedger
 from falcon.src.tick_accumulator import TickAccumulator
@@ -96,6 +97,8 @@ _AUDIO_WAIT_SECONDS = 30.0
 _recent_texts: deque[str] = deque(maxlen=100)
 _KNOWN_PATH_ENDINGS = ("comm.php", "streamv2.php", "stt.php", "gamedata.php", "vsx.php")
 _ledger_task: Optional[asyncio.Task] = None
+# Full copies of the plugin's /gamedata.php bodies, for reading the real field names (see gamedata_dump.py).
+_gamedata_dump = GamedataDump()
 _announced_connection = 0
 # Settlements that could not be sent (the link was down) wait here and go out after the reconnect.
 # A late settlement is harmless: Progeny ignores one for a line it has already given up on.
@@ -331,8 +334,10 @@ async def comm_endpoint_catchall(request: Request) -> Response:
         updates = parse_gamedata(body)
         if not updates:
             logger.warning("gamedata.php: unusable body: %.120s", body)
-        elif _tick_accumulator is not None:
-            _tick_accumulator.update_actor_data(updates)
+        else:
+            await asyncio.to_thread(_gamedata_dump.record, body, updates)
+            if _tick_accumulator is not None:
+                _tick_accumulator.update_actor_data(updates)
         return _empty()
     if not request_path.endswith(_KNOWN_PATH_ENDINGS):
         # The plugin's URLs are not all known; whatever it asks for that nothing handles must be visible.

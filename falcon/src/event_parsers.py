@@ -209,9 +209,11 @@ def _num(value: str, default: float = 0.0) -> float:
         return default
 
 
-# The plugin POSTs structured actor data as JSON to /gamedata.php: {"actor_name", "actor_type", "gamets", "timestamp"}
-# plus ONE of equipment / stats / items / spells / furniture (seen 2026-12-21 and 24). Each becomes one update.
-_GAMEDATA_META = frozenset({"actor_name", "actor_type", "gamets", "timestamp"})
+# The plugin POSTs structured actor data as JSON to /gamedata.php: {"actor_name", "actor_type", "gamets", "timestamp",
+# "type"} plus ONE of equipment / stats / items / spells / furniture (verified on 101 real bodies, 2026-12-25). `type`
+# only repeats the kind ("inventory" for the `items` key) and is not data; the first version of this parser sent it
+# on as a bogus `type` update.
+_GAMEDATA_META = frozenset({"actor_name", "actor_type", "gamets", "timestamp", "type"})
 _GAMEDATA_KINDS = {"items": "inventory"}
 MAX_INVENTORY_ENTRIES = 300
 
