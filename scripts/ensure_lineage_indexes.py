@@ -11,7 +11,8 @@ Dry run by default: reports what is missing and exits. Pass --apply to create.
     ~/mmk-venv/bin/python scripts/ensure_lineage_indexes.py            # report only
     ~/mmk-venv/bin/python scripts/ensure_lineage_indexes.py --apply    # create
 
-Host defaults to QDRANT_HOST / QDRANT_REST_PORT (see .env.example).
+Host defaults to QDRANT_HOST / QDRANT_REST_PORT (see .env.example); the API key is read from QDRANT_API_KEY (launch-progeny.sh sets it
+from ~/.mmk/qdrant_api_key).
 
 Note (Qdrant docs): indexes created after data was ingested do not give the
 HNSW graph its filter-aware links until the index is rebuilt. Existing points
@@ -30,10 +31,12 @@ import sys
 from qdrant_client import AsyncQdrantClient
 
 from progeny.src import qdrant_client as mmk_qdrant
+from shared.config import qdrant_api_key, qdrant_https
 
 
 async def run(host: str, port: int, apply: bool) -> int:
-    client = AsyncQdrantClient(host=host, port=port, check_compatibility=False)
+    # The key (QDRANT_API_KEY, never printed) and plain-HTTP setting are the app's own: the dedicated Qdrant needs the key.
+    client = AsyncQdrantClient(host=host, port=port, api_key=qdrant_api_key(), https=qdrant_https(), check_compatibility=False)
     print(f"Qdrant at {host}:{port}  ({'APPLY' if apply else 'dry run'})\n")
     try:
         existing = {c.name for c in (await client.get_collections()).collections}
