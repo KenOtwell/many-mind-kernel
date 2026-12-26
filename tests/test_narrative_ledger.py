@@ -150,10 +150,13 @@ def _texts(acc: EventAccumulator, agent: str) -> list[str]:
 
 
 class TestWhoPerceivesWhat:
-    def test_a_line_is_heard_by_its_speaker_listener_and_the_companions_the_game_lists(self):
+    def test_a_line_is_news_to_its_listener_and_the_companions_the_game_lists_not_to_its_speaker(self):
+        """The speaker has her own line in her own history (record_npc_speech); telling it to her again as news was a duplicate."""
         acc = EventAccumulator()
         _feed(acc, [_line("Lydia", "Ken", "Well met.", companions=["Belethor"])])
-        assert _texts(acc, "Lydia") == _texts(acc, "Belethor") == ["Lydia said: Well met."]
+        assert _texts(acc, "Belethor") == ["Lydia said: Well met."]
+        assert _texts(acc, "Lydia") == []                                                    # her own words
+        assert [m["content"] for m in acc._get_or_create_buffer("Lydia").dialogue_history] == ["Well met."]
         assert _texts(acc, "Ysolda") == []  # out of earshot
 
     def test_a_chat_between_npcs_is_heard_by_both(self):

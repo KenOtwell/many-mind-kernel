@@ -1293,7 +1293,7 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
     _game_clock.observe(package.events)
 
     # Step 1: Accumulate events, detect turn boundary
-    turn_context = _accumulator.ingest(package)
+    turn_context = _accumulator.ingest(package, is_own_line=_is_own_recent_line)
     _note_introduction(turn_context)
 
     # A new session: Falcon has cleared its speech ledger (and sends no frame when it does), so nothing the
@@ -1419,6 +1419,13 @@ def _shadow_done(task: "asyncio.Task") -> None:
 def _line_key(speaker: str, text: str) -> tuple[str, str]:
     """A line's identity for telling the game's report of it from news: the speaker and its words, case and punctuation aside."""
     return speaker, " ".join(re.sub(r"[^\w]+", " ", text.lower()).split())
+
+
+def _is_own_recent_line(speaker: str, text: str) -> bool:
+    """Is this line, reported by the game as spoken, one this server generated a moment ago? (The game reports ours too.) A peek: the
+    entry is consumed later by _hear_game_line, which skips the report for the hearers."""
+    said = _recent_spoken.get(_line_key(speaker, text))
+    return said is not None and time.monotonic() - said < DIRECTED_DEDUPE_SECONDS
 
 
 def _prune_recent(table: dict) -> None:

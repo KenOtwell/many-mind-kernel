@@ -16,7 +16,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 from shared.constants import PLAYER_INPUT_TYPES, SESSION_TYPES
 from shared.schemas import ActorDataUpdate, SceneSnapshot, TickPackage, TypedEvent
@@ -326,13 +326,18 @@ class EventAccumulator:
         # Earshot proximity tracking — per-session, cleared on init/wipe
         self._earshot_index = NpcBitIndex()
 
-    def ingest(self, package: TickPackage) -> Optional[TurnContext]:
+    def ingest(self, package: TickPackage,
+               is_own_line: Optional[Callable[[str, str], bool]] = None) -> Optional[TurnContext]:
         """
         Ingest a TickPackage from Falcon.
 
         Routes each event to the appropriate buffer based on type.
         Tracks presence changes (entered/exited NPCs) for the recognition
         bootstrap. Returns a TurnContext if player input was detected.
+
+        is_own_line(speaker, text): true when the line is one this server generated and handed to the game. The game reports every
+        line it speaks as a `_speech` event, ours included, and that report must not be recorded as a second line: the line is already
+        in the speaker's history and the shared timeline (at generation, or once Falcon has settled it).
         """
         # The dead (marked by earlier `infonpc` lists) are not agents: take them out of the active list
         # before anything reads it. An `infonpc` in THIS tick can add more; that is applied after the loop.
@@ -441,6 +446,12 @@ class EventAccumulator:
                 self._record_fact(event, present_ids)
                 continue
 
+            # The game reports every line it speaks, ours included: that report is not news and not a second line (see is_own_line).
+            ours = False
+            if is_own_line is not None and event.event_type == "_speech" and event.parsed_data:
+                said_by = event.parsed_data.get("speaker", "")
+                said = (event.parsed_data.get("speech") or "").strip()
+                ours = bool(said_by and said and is_own_line(said_by, said))
             # Route to agent buffer(s) based on event type
             agent_roles = self._extract_agent_ids(event)
             routed = False
@@ -452,7 +463,8 @@ class EventAccumulator:
             if not routed:
                 # World/info events without a clear agent owner
                 self._world_events.append(event)
-            self._cache_narrative(event, [a for a, _ in agent_roles if not self._is_non_agent(a)])
+            if not ours:
+                self._cache_narrative(event, [a for a, _ in agent_roles if not self._is_non_agent(a)])
 
             # Update earshot bitvectors from _speech companion data
             self._update_earshot(event)
@@ -467,7 +479,7 @@ class EventAccumulator:
                 speaker = event.parsed_data.get("speaker", "")
                 if speaker and not self._is_non_agent(speaker) and speaker in self._active_npc_ids:
                     speech_text = (event.parsed_data.get("speech") or "").strip()
-                    if speech_text:
+                    if speech_text and not ours:
                         self.record_npc_speech(speaker, speech_text)
 
             # Record fact for all significant events
@@ -677,7 +689,7 @@ class EventAccumulator:
 
         State events (`infonpc`, stats, registrations) are not cached. The player's own speech is not either: it is
         the turn's `player_input`, each hearer's dialogue history and a memory. A line an NPC said is perceived by
-        its speaker, its listener and the companions the game lists as near; an item transfer by both parties; any
+        its listener and the companions the game lists as near (its speaker has it in her own history); an item transfer by both parties; any
         other event by the NPC(s) it was routed to, or by everyone present when it has no owner.
         """
         if not event_kinds.is_narrative(event.event_type):
@@ -691,6 +703,7 @@ class EventAccumulator:
         audience: set[str] | None = set(routed_agents) if routed_agents else None
         if audience is not None and event.event_type == "_speech":
             audience |= {c for c in pd.get("companions", []) if c and not self._is_non_agent(c)}
+            audience.discard(pd.get("speaker", ""))  # she knows what she said: it is in her own history (record_npc_speech), not news
         elif event.event_type == "itemtransfer":
             audience = (audience or set()) | {str(pd[k]) for k in ("source", "dest") if pd.get(k)}
         if audience is not None:
