@@ -655,15 +655,15 @@ def _build_group_context_stable(
     """Layer 1a — stable prefix, identical for every NPC this tick and
     often identical to the previous tick.
 
-    Fields: location, player (who the player is: name and sex, which hold for the
-    whole session), shared_history (compressed tier), shared_anchors
+    Fields: location, shared_history (compressed tier), shared_anchors
     (keyword tier), shared_knowledge (FactPool shared facts), lore.
     Grows monotonically; never changes within a tick. Pre-serialized once
     and shared across all NPCs in the dispatch batch via build_shared_prefix().
+
+    The player entry (name, sex) is NOT here: what an NPC is told the player is called depends on whether it has been introduced
+    (progeny/src/player_name.py), so it lives in the per-call layer, and this layer says "the player" wherever the player is narrated.
     """
     group: dict[str, Any] = {"location": _get_location(ctx)}
-    if ctx.player:
-        group["player"] = dict(ctx.player)
 
     gm = ctx.group_memory
     if urgency < 0.5 and gm.compressed:
@@ -731,6 +731,9 @@ def _build_group_context_fresh(
     on the immediate tactical situation, not conversation history.
     """
     group: dict[str, Any] = {"present_npcs": present_ids}
+    # Who the player is, to THIS call's NPC: the name when it has been given, else a stranger (progeny/src/player_name.py).
+    if ctx.player:
+        group["player"] = dict(ctx.player)
 
     gm = ctx.group_memory
     # Verbatim history dropped under high urgency (crisis = tactical focus).

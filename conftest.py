@@ -20,6 +20,13 @@ def _speak_range_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _player_name_known_to_all(monkeypatch):
+    """Hiding the player's name from NPCs that have not been introduced (progeny/src/player_name.py) is off unless a test turns it on."""
+    from progeny.src import player_name
+    monkeypatch.setattr(player_name, "ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_round_policy_state():
     """Nobody has fired and no round is in flight, at the start of every test (and after it)."""
     def reset() -> None:
@@ -46,6 +53,8 @@ def _reset_round_policy_state():
             routes._last_heartbeat = None
             routes._recall_shadow = None
             routes._shadow_tasks.clear()
+            from progeny.src import player_name
+            routes._player_names = player_name.PlayerNameBoard(None)  # in memory: a test never reads or writes ~/.mmk
     reset()
     yield
     reset()

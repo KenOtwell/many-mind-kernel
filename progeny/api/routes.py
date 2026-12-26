@@ -68,6 +68,7 @@ from progeny.src import conversation_partner
 from progeny.src import event_kinds
 from progeny.src import closing_line
 from progeny.src import idle
+from progeny.src import player_name
 from progeny.src import recall_shadow
 from progeny.src import round_policy
 from progeny.src import wakes
@@ -166,6 +167,9 @@ IDENTITY_RETRY_SECONDS = 30.0
 _identity_retry_after: dict[str, float] = {}
 _wake_detector = wakes.WakeDetector(is_named=lambda name: _is_named(name))
 _errands = wakes.ErrandWatcher()
+# Who knows the player's name (progeny/src/player_name.py): nobody until the player says it where they can hear. An NPC that does not know it is
+# shown "a stranger" instead; the board is kept in a file so a restart does not make old friends strangers.
+_player_names = player_name.PlayerNameBoard(player_name.STATE_FILE)
 # Idle rounds (progeny/src/idle.py): where an NPC's own line goes when nobody spoke (the WebSocket sets it while Falcon is
 # connected: an `unsolicited` frame sink), the one worker that fires them, and how many times in a row idle NPCs have
 # handed a line to a named listener with no player line and no new event between.
@@ -1015,6 +1019,8 @@ def _build_group_messages(
     # fresh layer says so too (measured: both places beat either). Player turns keep the generic instruction.
     # Who is nearby is read live for every call (idle or a player's turn), like the presence flag: the fresh layer only.
     closing, call_ctx = None, dc_replace(turn_context, nearby=_accumulator.nearby(), player_gear=_accumulator.player_gear())
+    if _player_is_a_stranger_to(group.agent_ids):
+        call_ctx = dc_replace(call_ctx, player={**call_ctx.player, "name": player_name.STRANGER_ENTRY})
     if idle and closing_line.ENABLED:
         notes = [_closing_note(s.agent_id, turn_context) for s in group.agents if s.tier < 3]
         closing = closing_line.closing_line(notes) or None
@@ -1038,7 +1044,36 @@ def _build_group_messages(
         idle=idle,
         closing=closing,
     )
+    messages = _narrate_the_player(messages)
     return messages, allowed, {"upto": shown_upto, "wakes": wake_ids}
+
+
+def _player_is_a_stranger_to(agent_ids: list[str]) -> bool:
+    """Has any NPC this prompt is for not been told the player's name (progeny/src/player_name.py)? One prompt serves a whole group, so one
+    stranger makes the player's entry "a stranger" for all of them; the usual group is one NPC. Reads live state: call under _pipeline_lock."""
+    name = _accumulator.player_name
+    return bool(player_name.ENABLED and name and _player_names.anyone_unaware(agent_ids, _lineage.playthrough_id, name))
+
+
+def _narrate_the_player(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The prompt with the player's name out of its narration (never out of what anyone said): the same for every NPC, so the shared prefix
+    does not depend on who knows the name. The name is only in the NPC's own `player` entry (progeny/src/player_name.py)."""
+    name = _accumulator.player_name
+    if not (player_name.ENABLED and name):
+        return messages
+    return player_name.narrate(messages, name)
+
+
+def _note_introduction(turn_context: TurnContext | None) -> None:
+    """The player said their name: every NPC that heard the line now knows it, the one addressed included (progeny/src/player_name.py).
+    Runs as the turn is accepted, before any prompt is built, so the NPCs answer the introduction already knowing the name."""
+    name = _accumulator.player_name
+    if turn_context is None or not (player_name.ENABLED and name) or not player_name.offers_name(turn_context.player_input, name):
+        return
+    heard = _accumulator.hearers_of_player(turn_context)
+    learned = _player_names.learn(heard, _lineage.playthrough_id, name)
+    if learned:
+        logger.info("The player gave their name: %s now know it", ", ".join(learned))
 
 
 async def _generate_group(
@@ -1259,6 +1294,7 @@ async def _accept_tick(package: TickPackage) -> TurnContext | AckResponse:
 
     # Step 1: Accumulate events, detect turn boundary
     turn_context = _accumulator.ingest(package)
+    _note_introduction(turn_context)
 
     # A new session: Falcon has cleared its speech ledger (and sends no frame when it does), so nothing the
     # old session had playing is still playing.

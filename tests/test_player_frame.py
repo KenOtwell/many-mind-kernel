@@ -109,12 +109,14 @@ ROSTER = [ScheduledAgent(agent_id="Lydia", tier=0, ticks_since_last_action=0)]
 
 
 class TestInThePrompt:
-    def test_it_rides_the_stable_layer_next_to_the_location(self):
+    def test_it_is_in_the_per_call_layer_not_the_stable_one(self):
+        """What an NPC is told the player is called depends on whether it has been introduced (progeny/src/player_name.py), so the
+        entry must not be in the layer every NPC shares: the shared prefix stays the same bytes whoever knows the name."""
         messages = build_prompt(_ctx({"name": "Ken", "sex": "male"}), ROSTER, split_stable=True)
         stable = json.loads(messages[1]["content"])["group_context_stable"]
-        assert stable["player"] == {"name": "Ken", "sex": "male"}
+        assert "player" not in stable
         rest = json.loads(messages[2]["content"].split("\n\n")[0])
-        assert "player" not in rest["group_context"]
+        assert rest["group_context"]["player"] == {"name": "Ken", "sex": "male"}
 
     def test_the_merged_layout_carries_it_too(self):
         data = prompt_payload(build_prompt(_ctx({"name": "Ken", "sex": "male"}), ROSTER, split_stable=False))
